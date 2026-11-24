@@ -26,6 +26,7 @@ from ._stats import (
     _pair_key,
     _pair_key_set,
     _pair_position,
+    check_analytic_null_option,
     compute_max_cs,
     flatten,
 )
@@ -133,6 +134,8 @@ def compute_ct_cell_communication(
 
     if mean not in ["algebraic", "geometric"]:
         raise ValueError('The "mean" variable should be one of ["algebraic", "geometric"].')
+
+    check_analytic_null_option(check_analytic_null, test)
 
     if "cell_type_key" in adata.uns and cell_type_key is None:
         cell_type_key = adata.uns["cell_type_key"]

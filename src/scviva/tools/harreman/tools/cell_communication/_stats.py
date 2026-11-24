@@ -1,5 +1,6 @@
 """Shared statistics helpers used by both cell-type-agnostic and cell-type-aware CCC scoring."""
 
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -7,6 +8,30 @@ import numpy as np
 import torch
 from scipy.stats import norm
 from statsmodels.stats.multitest import multipletests
+
+
+def check_analytic_null_option(check_analytic_null: bool, test: str | None) -> None:
+    """Validate ``check_analytic_null`` against the tests that are run.
+
+    The option compares the parametric (analytic) null with the permutation null, so it needs
+    both tests: an error with the non-parametric test alone (there is no analytic null to check),
+    a warning with the parametric test alone (no permutations are run, so it has no effect).
+    """
+    if not check_analytic_null:
+        return
+    if test == "non-parametric":
+        raise ValueError(
+            "check_analytic_null=True compares the parametric (analytic) null with the "
+            'permutation null and needs test="both"; with test="non-parametric" there is no '
+            "analytic null to check."
+        )
+    if test == "parametric":
+        warnings.warn(
+            'check_analytic_null=True has no effect with test="parametric" (no permutations are '
+            'run); use test="both".',
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def z_to_pval_fdr(Z: np.ndarray, method: str = "fdr_bh") -> tuple[np.ndarray, np.ndarray]:

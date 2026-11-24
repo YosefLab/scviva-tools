@@ -22,6 +22,7 @@ from ._stats import (
     _pair_key,
     _pair_key_set,
     _pair_position,
+    check_analytic_null_option,
     compute_max_cs,
     flatten,
     z_to_pval_fdr,
@@ -112,6 +113,8 @@ def compute_cell_communication(
 
     if mean not in ["algebraic", "geometric"]:
         raise ValueError('The "mean" variable should be one of ["algebraic", "geometric"].')
+
+    check_analytic_null_option(check_analytic_null, test)
 
     adata.uns["layer_key_p_test"] = layer_key_p_test
     adata.uns["layer_key_np_test"] = layer_key_np_test
@@ -692,6 +695,15 @@ def compute_interacting_cell_scores(
             'The "compute_significance" variable should be one of '
             '["both", "parametric", "non-parametric"].'
         )
+
+    # the analytic null is computed with the parametric statistics and checked in the permutations
+    tests_run = (test, compute_significance)
+    check_analytic_null_option(
+        check_analytic_null,
+        "non-parametric"
+        if "non-parametric" in tests_run
+        else ("parametric" if "parametric" in tests_run else "both"),
+    )
 
     sample_specific = "sample_key" in adata.uns
 
