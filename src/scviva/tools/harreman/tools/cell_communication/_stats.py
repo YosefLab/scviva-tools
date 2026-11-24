@@ -37,6 +37,39 @@ def compute_max_cs_gp(vals: torch.Tensor, node_degrees: torch.Tensor) -> torch.T
     return 0.5 * torch.sum(node_degrees * vals**2)
 
 
+def _ct_tested_masks(
+    cell_type_pairs: list,
+    gene_pairs_per_ct_pair_ind: dict,
+    n_gene_pairs: int,
+    gene_pair_dict: dict,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Entries actually tested, as (ct pairs x gene pairs) and (ct pairs x metabolites) masks.
+
+    A gene pair is tested in a cell-type pair when it is listed for that pair; a metabolite when
+    any of its gene pairs is. When every cell-type pair has every gene pair, both masks are all
+    True.
+    """
+    mask_gp = np.zeros((len(cell_type_pairs), n_gene_pairs), dtype=bool)
+    for k, ct_pair in enumerate(cell_type_pairs):
+        mask_gp[k, list(gene_pairs_per_ct_pair_ind.get(tuple(ct_pair), []))] = True
+    mask_m = np.zeros((len(cell_type_pairs), len(gene_pair_dict)), dtype=bool)
+    for j, idxs in enumerate(gene_pair_dict.values()):
+        mask_m[:, j] = mask_gp[:, list(idxs)].any(axis=1)
+    return mask_gp, mask_m
+
+
+def _masked_fdr(pvals: np.ndarray, mask: np.ndarray, method: str = "fdr_bh") -> np.ndarray:
+    """BH FDR over the tested entries only (NaN elsewhere).
+
+    Equal to the unmasked FDR when every entry is tested.
+    """
+    pvals = np.asarray(pvals)
+    fdr = np.full(pvals.shape, np.nan)
+    if mask.any():
+        fdr[mask] = multipletests(pvals[mask], method=method)[1]
+    return fdr
+
+
 def _ct_pair_slices(weights_ct_pairs: torch.Tensor, n_ct_pairs: int) -> list[torch.Tensor]:
     """The coalesced 2-D weight matrix of each cell-type pair, sliced once from the 3-D tensor."""
     return [weights_ct_pairs[k].coalesce() for k in range(n_ct_pairs)]

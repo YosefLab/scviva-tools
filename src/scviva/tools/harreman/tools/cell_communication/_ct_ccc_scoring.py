@@ -1,4 +1,3 @@
-import itertools
 import time
 import warnings
 from collections import defaultdict
@@ -9,7 +8,6 @@ import pandas as pd
 import torch
 from anndata import AnnData
 from scipy.stats import norm
-from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
 from scviva.tools.harreman.hotspot import models
@@ -21,14 +19,15 @@ from scviva.utils import resolve_device, stats_dtype
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
     _ct_pair_slices,
+    _ct_tested_masks,
     _first_index_by_key,
     _gene_index_lookup,
+    _masked_fdr,
     _pair_key,
     _pair_key_set,
     _pair_position,
     compute_max_cs,
     flatten,
-    z_to_pval_fdr,
 )
 
 
@@ -326,6 +325,11 @@ def run_ct_cell_communication_analysis(
         if idxs:
             gene_pair_dict[metabolite] = idxs
     adata.uns["gene_pair_dict"] = gene_pair_dict
+    # Entries tested per cell-type pair; they can differ between cell-type pairs (e.g. per-type
+    # gene filtering)
+    tested_gp, tested_m = _ct_tested_masks(
+        cell_type_pairs, gene_pairs_per_ct_pair_ind, len(gene_pairs_ind), gene_pair_dict
+    )
 
     if test in ["parametric", "both"]:
         if verbose:
@@ -431,8 +435,10 @@ def run_ct_cell_communication_analysis(
         Z_gp_np = Z_gp.detach().cpu().numpy()
         Z_m_np = Z_m.detach().cpu().numpy()
         # Compute p-values and FDRs
-        Z_pvals_gp, FDR_gp = z_to_pval_fdr(Z_gp_np)
-        Z_pvals_m, FDR_m = z_to_pval_fdr(Z_m_np)
+        Z_pvals_gp = norm.sf(Z_gp_np)
+        Z_pvals_m = norm.sf(Z_m_np)
+        FDR_gp = _masked_fdr(Z_pvals_gp, tested_gp)
+        FDR_m = _masked_fdr(Z_pvals_m, tested_m)
 
         # Store in AnnData
         adata.uns["ct_ccc_results"]["p"]["gp"]["Z"] = Z_gp_np
@@ -610,13 +616,9 @@ def run_ct_cell_communication_analysis(
         pvals_m = (x_m + 1) / (M + 1)
 
         adata.uns["ct_ccc_results"]["np"]["gp"]["pval"] = pvals_gp
-        adata.uns["ct_ccc_results"]["np"]["gp"]["FDR"] = multipletests(
-            pvals_gp.flatten(), method="fdr_bh"
-        )[1].reshape(pvals_gp.shape)
+        adata.uns["ct_ccc_results"]["np"]["gp"]["FDR"] = _masked_fdr(pvals_gp, tested_gp)
         adata.uns["ct_ccc_results"]["np"]["m"]["pval"] = pvals_m
-        adata.uns["ct_ccc_results"]["np"]["m"]["FDR"] = multipletests(
-            pvals_m.flatten(), method="fdr_bh"
-        )[1].reshape(pvals_m.shape)
+        adata.uns["ct_ccc_results"]["np"]["m"]["FDR"] = _masked_fdr(pvals_m, tested_m)
 
         if check_analytic_null:
             adata.uns["ct_ccc_results"]["np"]["analytic_null"] = {
@@ -1247,27 +1249,49 @@ def get_ct_cell_communication_results(
     def idx_to_gene(idx):
         return [genes[i] for i in idx] if isinstance(idx, list) else genes[idx]
 
+    # One row per (cell-type pair, gene pair tested in it), read from the (ct pairs x gene pairs)
+    # arrays at that pair's own positions; one row per (cell-type pair, metabolite with a tested
+    # gene pair).
+    gene_pairs_per_ct_pair_ind = adata.uns["gene_pairs_per_ct_pair_ind"]
+    gene_pairs_ind = adata.uns["gene_pairs_ind"]
+    positions = [
+        list(gene_pairs_per_ct_pair_ind.get(tuple(ct_pair), [])) for ct_pair in cell_type_pairs
+    ]
+    rows_ct = np.array([k for k, pos in enumerate(positions) for _ in pos], dtype=int)
+    rows_gp = np.array([p for pos in positions for p in pos], dtype=int)
     records = [
         {
-            "Cell Type 1": ct1,
-            "Cell Type 2": ct2,
-            "Gene 1": idx_to_gene(gp[0]),
-            "Gene 2": idx_to_gene(gp[1]),
+            "Cell Type 1": cell_type_pairs[k][0],
+            "Cell Type 2": cell_type_pairs[k][1],
+            "Gene 1": idx_to_gene(gene_pairs_ind[p][0]),
+            "Gene 2": idx_to_gene(gene_pairs_ind[p][1]),
         }
-        for (ct1, ct2), gp_list in gene_pairs_ind_per_ct_pair.items()
-        for gp in gp_list
+        for k, p in zip(rows_ct, rows_gp, strict=True)
     ]
     cell_com_df_gp = pd.DataFrame.from_records(records)
 
     # Generate metabolite interaction table
-    ct_pairs = list(gene_pairs_ind_per_ct_pair.keys())
     metabolites = list(gene_pair_dict.keys())
+    _, tested_m = _ct_tested_masks(
+        cell_type_pairs, gene_pairs_per_ct_pair_ind, len(gene_pairs_ind), gene_pair_dict
+    )
+    rows_ct_m, rows_m = np.nonzero(tested_m)
     cell_com_df_m = pd.DataFrame(
         [
-            {"Cell Type 1": ct1, "Cell Type 2": ct2, "metabolite": m}
-            for (ct1, ct2), m in itertools.product(ct_pairs, metabolites)
+            {
+                "Cell Type 1": cell_type_pairs[k][0],
+                "Cell Type 2": cell_type_pairs[k][1],
+                "metabolite": metabolites[j],
+            }
+            for k, j in zip(rows_ct_m, rows_m, strict=True)
         ]
     )
+
+    def take_gp(values):
+        return np.asarray(values)[rows_ct, rows_gp]
+
+    def take_m(values):
+        return np.asarray(values)[rows_ct_m, rows_m]
 
     if test in ["parametric", "both"]:
         suffix = "p"
@@ -1276,10 +1300,10 @@ def get_ct_cell_communication_results(
         z_values = adata.uns["ct_ccc_results"][suffix]["gp"]["Z"]
         p_values = adata.uns["ct_ccc_results"][suffix]["gp"]["Z_pval"]
         fdr_values = adata.uns["ct_ccc_results"][suffix]["gp"]["Z_FDR"]
-        cell_com_df_gp[f"C_{suffix}"] = c_values.flatten()
-        cell_com_df_gp["Z"] = z_values.flatten()
-        cell_com_df_gp["Z_pval"] = p_values.flatten()
-        cell_com_df_gp["Z_FDR"] = fdr_values.flatten()
+        cell_com_df_gp[f"C_{suffix}"] = take_gp(c_values)
+        cell_com_df_gp["Z"] = take_gp(z_values)
+        cell_com_df_gp["Z_pval"] = take_gp(p_values)
+        cell_com_df_gp["Z_FDR"] = take_gp(fdr_values)
 
         counts = counts_from_anndata_for_genes(adata, genes, layer_key_p_test, dense=True)
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
@@ -1289,20 +1313,26 @@ def get_ct_cell_communication_results(
         )
 
         c_values_norm = normalize_ct_values(
-            counts_std, cell_types, cell_type_pairs, gene_pairs_ind_per_ct_pair, c_values, D
+            counts_std,
+            cell_types,
+            cell_type_pairs,
+            gene_pairs_ind_per_ct_pair,
+            c_values,
+            D,
+            positions=positions,
         )
         adata.uns["ct_ccc_results"][suffix]["gp"]["cs_norm"] = c_values_norm.cpu().numpy()
-        cell_com_df_gp[f"C_norm_{suffix}"] = c_values_norm.cpu().numpy().flatten()
+        cell_com_df_gp[f"C_norm_{suffix}"] = take_gp(c_values_norm.cpu().numpy())
 
         # Metabolite
         c_values = adata.uns["ct_ccc_results"][suffix]["m"]["cs"]
         z_values = adata.uns["ct_ccc_results"][suffix]["m"]["Z"]
         p_values = adata.uns["ct_ccc_results"][suffix]["m"]["Z_pval"]
         fdr_values = adata.uns["ct_ccc_results"][suffix]["m"]["Z_FDR"]
-        cell_com_df_m[f"C_{suffix}"] = c_values.flatten()
-        cell_com_df_m["Z"] = z_values.flatten()
-        cell_com_df_m["Z_pval"] = p_values.flatten()
-        cell_com_df_m["Z_FDR"] = fdr_values.flatten()
+        cell_com_df_m[f"C_{suffix}"] = take_m(c_values)
+        cell_com_df_m["Z"] = take_m(z_values)
+        cell_com_df_m["Z_pval"] = take_m(p_values)
+        cell_com_df_m["Z_FDR"] = take_m(fdr_values)
 
     if test in ["non-parametric", "both"]:
         suffix = "np"
@@ -1310,9 +1340,9 @@ def get_ct_cell_communication_results(
         c_values = adata.uns["ct_ccc_results"][suffix]["gp"]["cs"]
         p_values = adata.uns["ct_ccc_results"][suffix]["gp"]["pval"]
         fdr_values = adata.uns["ct_ccc_results"][suffix]["gp"]["FDR"]
-        cell_com_df_gp[f"C_{suffix}"] = c_values.flatten()
-        cell_com_df_gp[f"pval_{suffix}"] = p_values.flatten()
-        cell_com_df_gp[f"FDR_{suffix}"] = fdr_values.flatten()
+        cell_com_df_gp[f"C_{suffix}"] = take_gp(c_values)
+        cell_com_df_gp[f"pval_{suffix}"] = take_gp(p_values)
+        cell_com_df_gp[f"FDR_{suffix}"] = take_gp(fdr_values)
 
         counts = counts_from_anndata_for_genes(adata, genes, layer_key_np_test, dense=True)
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
@@ -1323,18 +1353,24 @@ def get_ct_cell_communication_results(
             )
 
         c_values_norm = normalize_ct_values(
-            counts, cell_types, cell_type_pairs, gene_pairs_ind_per_ct_pair, c_values, D
+            counts,
+            cell_types,
+            cell_type_pairs,
+            gene_pairs_ind_per_ct_pair,
+            c_values,
+            D,
+            positions=positions,
         )
         adata.uns["ct_ccc_results"][suffix]["gp"]["cs_norm"] = c_values_norm.cpu().numpy()
-        cell_com_df_gp[f"C_norm_{suffix}"] = c_values_norm.cpu().numpy().flatten()
+        cell_com_df_gp[f"C_norm_{suffix}"] = take_gp(c_values_norm.cpu().numpy())
 
         # Metabolite
         c_values = adata.uns["ct_ccc_results"][suffix]["m"]["cs"]
         p_values = adata.uns["ct_ccc_results"][suffix]["m"]["pval"]
         fdr_values = adata.uns["ct_ccc_results"][suffix]["m"]["FDR"]
-        cell_com_df_m[f"C_{suffix}"] = c_values.flatten()
-        cell_com_df_m[f"pval_{suffix}"] = p_values.flatten()
-        cell_com_df_m[f"FDR_{suffix}"] = fdr_values.flatten()
+        cell_com_df_m[f"C_{suffix}"] = take_m(c_values)
+        cell_com_df_m[f"pval_{suffix}"] = take_m(p_values)
+        cell_com_df_m[f"FDR_{suffix}"] = take_m(fdr_values)
 
     adata.uns["ct_ccc_results"]["cell_com_df_gp"] = cell_com_df_gp
     adata.uns["ct_ccc_results"]["cell_com_df_m"] = cell_com_df_m
@@ -1349,8 +1385,14 @@ def normalize_ct_values(
     gene_pairs_per_ct_pair_ind: dict[Any, list[tuple[Any, Any]]],
     lcs: torch.Tensor | np.ndarray,
     D: torch.Tensor,
+    positions: list[list[int]] | None = None,
 ) -> torch.Tensor:
-    """Normalize communication scores within each cell type pair."""
+    """Normalize communication scores within each cell type pair.
+
+    ``positions[i]`` lists the gene-pair columns of ``lcs`` tested in cell-type pair ``i`` (in the
+    order of ``gene_pairs_per_ct_pair_ind[ct_pair]``); other entries are NaN. Without ``positions``
+    every column is assumed tested, in order.
+    """
     if isinstance(cell_types, pd.Series):
         cell_types = cell_types.values
 
@@ -1374,6 +1416,14 @@ def normalize_ct_values(
         lc_maxs = torch.where(lc_maxs == 0, torch.tensor(1.0, device=counts.device), lc_maxs)
 
         c_values = lcs[i] if lcs.ndim == 2 else lcs[i : i + 1]  # allow 1D or 2D lcs
+        if positions is not None:
+            pos = torch.as_tensor(list(positions[i]), dtype=torch.long, device=counts.device)
+            row = c_values[pos] / lc_maxs
+            c_values_norm[i] = float("nan")
+            c_values_norm[i, pos] = torch.where(
+                torch.isinf(row), torch.tensor(1.0, device=counts.device, dtype=row.dtype), row
+            )
+            continue
         c_values_norm[i] = c_values / lc_maxs
         c_values_norm[i] = torch.where(
             torch.isinf(c_values_norm[i]),
