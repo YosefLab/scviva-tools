@@ -38,16 +38,96 @@ def compute_max_cs_gp(vals: torch.Tensor, node_degrees: torch.Tensor) -> torch.T
 
 
 def compute_max_cs(
-    node_degrees: torch.Tensor, counts: torch.Tensor, gene_pairs_ind: list[tuple[Any, Any]]
+    node_degrees: torch.Tensor,
+    counts: torch.Tensor,
+    gene_pairs_ind: list[tuple[Any, Any]],
+    max_block_elements: int = 2**25,
 ) -> torch.Tensor:
-    """Compute max communication scores per gene pair."""
+    """Compute max communication scores per gene pair.
+
+    The score depends only on the first side of each pair, so single-gene first sides are reduced
+    once per distinct gene (in blocks of at most ``max_block_elements`` matrix entries) and indexed
+    back to the pairs; complexes (list first sides) keep the per-pair call.
+    """
     result = torch.empty(len(gene_pairs_ind), dtype=counts.dtype, device=counts.device)
 
+    single = [i for i, (g1, _) in enumerate(gene_pairs_ind) if not isinstance(g1, list)]
+    if single:
+        first_genes = torch.tensor(
+            [gene_pairs_ind[i][0] for i in single], dtype=torch.long, device=counts.device
+        )
+        unique_genes, inverse = torch.unique(first_genes, return_inverse=True)
+        per_gene = torch.empty(unique_genes.shape[0], dtype=counts.dtype, device=counts.device)
+        block = max(1, max_block_elements // max(1, counts.shape[1]))
+        for start in range(0, unique_genes.shape[0], block):
+            vals = counts[unique_genes[start : start + block]]
+            per_gene[start : start + block] = 0.5 * torch.sum(node_degrees * vals**2, dim=1)
+        result[torch.tensor(single, dtype=torch.long, device=counts.device)] = per_gene[inverse]
     for i, (g1, _) in enumerate(gene_pairs_ind):
         if isinstance(g1, list):
-            vals = counts[g1].mean(dim=0)
-        else:
-            vals = counts[g1]
-        result[i] = compute_max_cs_gp(vals, node_degrees)
+            result[i] = compute_max_cs_gp(counts[g1].mean(dim=0), node_degrees)
 
     return result
+
+
+def _key_part(x: Any) -> Any:
+    """Hashable stand-in for a gene-pair side, keeping lists and tuples apart.
+
+    A list never compares equal to a tuple, so the two are keyed apart at every level.
+    """
+    if isinstance(x, list):
+        return ("list", tuple(_key_part(v) for v in x))
+    if isinstance(x, tuple):
+        return ("tuple", tuple(_key_part(v) for v in x))
+    return x
+
+
+def _pair_key(pair: Any) -> Any:
+    """Hashable key of a gene pair: two pairs get the same key exactly when they compare equal."""
+    return _key_part(pair)
+
+
+def _first_index_by_key(pairs: list) -> dict:
+    """Map each pair's key to the position of its first occurrence, as ``list.index`` returns."""
+    index: dict = {}
+    for position, pair in enumerate(pairs):
+        index.setdefault(_pair_key(pair), position)
+    return index
+
+
+def _pair_position(index: dict, pair: Any) -> int | None:
+    """Position of ``pair`` in the list ``index`` was built from, or None when absent.
+
+    Mirrors ``pairs.index(pair) if pair in pairs else None``, including for values that are not
+    gene pairs (e.g. NaN rows left by exploding a metabolite with no gene pairs).
+    """
+    try:
+        return index.get(_pair_key(pair))
+    except TypeError:  # unhashable leaf
+        return None
+
+
+def _pair_key_set(values: Any) -> set:
+    """Keys of every hashable value in ``values`` (for membership tests that mirror ``==``)."""
+    keys = set()
+    for value in values:
+        try:
+            keys.add(_pair_key(value))
+        except TypeError:
+            pass
+    return keys
+
+
+def _gene_index_lookup(genes: list) -> Any:
+    """Return ``index_of(gene)``: ``genes.index(gene)`` in O(1), ValueError when absent."""
+    position: dict = {}
+    for i, gene in enumerate(genes):
+        position.setdefault(gene, i)
+
+    def index_of(gene: Any) -> int:
+        try:
+            return position[gene]
+        except (KeyError, TypeError):
+            raise ValueError(f"{gene!r} is not in list") from None
+
+    return index_of

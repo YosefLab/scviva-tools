@@ -19,7 +19,16 @@ from scviva.tools.harreman.preprocessing.anndata import (
 from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs_ct
-from ._stats import compute_max_cs, flatten, z_to_pval_fdr
+from ._stats import (
+    _first_index_by_key,
+    _gene_index_lookup,
+    _pair_key,
+    _pair_key_set,
+    _pair_position,
+    compute_max_cs,
+    flatten,
+    z_to_pval_fdr,
+)
 
 
 def _make_hashable(pair: tuple[Any, Any]) -> tuple[Any, Any]:
@@ -250,29 +259,23 @@ def run_ct_cell_communication_analysis(
         adata.uns["D"] = D.cpu().numpy()
 
     # Map gene_pairs to index
+    index_of = _gene_index_lookup(genes)
     gene_pairs_ind = []
     for pair in gene_pairs:
-        idx1 = (
-            [genes.index(g) for g in pair[0]]
-            if isinstance(pair[0], list)
-            else genes.index(pair[0])
-        )
-        idx2 = (
-            [genes.index(g) for g in pair[1]]
-            if isinstance(pair[1], list)
-            else genes.index(pair[1])
-        )
+        idx1 = [index_of(g) for g in pair[0]] if isinstance(pair[0], list) else index_of(pair[0])
+        idx2 = [index_of(g) for g in pair[1]] if isinstance(pair[1], list) else index_of(pair[1])
         gene_pairs_ind.append((idx1, idx2))
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
+    gene_pair_position = _first_index_by_key(gene_pairs)
 
     # Cell-type pair-specific indices
     gene_pairs_ind_per_ct_pair = defaultdict(list)
     gene_pairs_per_ct_pair_ind = defaultdict(list)
     for ct_pair, gpairs in gene_pairs_per_ct_pair.items():
         for pair in gpairs:
-            if pair not in gene_pairs:
+            idx = _pair_position(gene_pair_position, pair)
+            if idx is None:
                 continue
-            idx = gene_pairs.index(pair)
             gene_pairs_ind_per_ct_pair[ct_pair].append(gene_pairs_ind[idx])
             gene_pairs_per_ct_pair_ind[ct_pair].append(idx)
 
@@ -313,7 +316,7 @@ def run_ct_cell_communication_analysis(
     for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
         idxs = (
             group["gene_pair"]
-            .apply(lambda gp: gene_pairs.index(gp) if gp in gene_pairs else None)
+            .apply(lambda gp: _pair_position(gene_pair_position, gp))
             .dropna()
             .tolist()
         )
@@ -838,25 +841,21 @@ def compute_ct_interacting_cell_scores(
     genes = adata.uns["genes"]
     gene_pairs_sig = []
     if gene_pairs:
+        # Keys of the pairs present in the table, in place of one equality scan per gene pair.
+        present_pair_keys = _pair_key_set(metabolite_gene_pair_df["gene_pair"])
         for g1, g2 in gene_pairs:
             g1 = tuple(g1) if isinstance(g1, list) else g1
             g2 = tuple(g2) if isinstance(g2, list) else g2
-            if not metabolite_gene_pair_df[metabolite_gene_pair_df["gene_pair"] == (g1, g2)].empty:
+            if _pair_key((g1, g2)) in present_pair_keys:
                 gene_pairs_sig.append((g1, g2))
 
+    index_of = _gene_index_lookup(genes)
     gene_pairs_sig_ind = []
     for pair in gene_pairs_sig:
-        idx1 = (
-            [genes.index(g) for g in pair[0]]
-            if isinstance(pair[0], list)
-            else genes.index(pair[0])
-        )
-        idx2 = (
-            [genes.index(g) for g in pair[1]]
-            if isinstance(pair[1], list)
-            else genes.index(pair[1])
-        )
+        idx1 = [index_of(g) for g in pair[0]] if isinstance(pair[0], list) else index_of(pair[0])
+        idx2 = [index_of(g) for g in pair[1]] if isinstance(pair[1], list) else index_of(pair[1])
         gene_pairs_sig_ind.append((idx1, idx2))
+    gene_pair_sig_position = _first_index_by_key(gene_pairs_sig)
 
     cell_type_key = adata.uns.get("cell_type_key")
     cell_types = obs[cell_type_key]
@@ -897,9 +896,9 @@ def compute_ct_interacting_cell_scores(
     gene_pairs_per_ct_pair_sig_ind = defaultdict(list)
     for ct_pair, gpairs in gene_pairs_per_ct_pair_sig.items():
         for pair in gpairs:
-            if pair not in gene_pairs_sig:
+            idx = _pair_position(gene_pair_sig_position, pair)
+            if idx is None:
                 continue
-            idx = gene_pairs_sig.index(pair)
             gene_pairs_ind_per_ct_pair_sig[ct_pair].append(gene_pairs_sig_ind[idx])
             gene_pairs_per_ct_pair_sig_ind[ct_pair].append(idx)
 
@@ -917,7 +916,7 @@ def compute_ct_interacting_cell_scores(
     for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
         idxs = (
             group["gene_pair"]
-            .apply(lambda gp: gene_pairs_sig.index(gp) if gp in gene_pairs_sig else None)
+            .apply(lambda gp: _pair_position(gene_pair_sig_position, gp))
             .dropna()
             .tolist()
         )
