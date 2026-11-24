@@ -801,14 +801,20 @@ def compute_ct_interacting_cell_scores(
     cell_type_pairs = adata.uns.get("cell_type_pairs")
     cell_type_pairs = [tuple(x) for x in cell_type_pairs]
 
+    # Complexes are lists in uns and in the result tables but tuples below; hold every gene pair as
+    # tuples here so that complex pairs are matched (a list never equals a tuple).
+    def to_tuple(x):
+        return tuple(to_tuple(i) for i in x) if isinstance(x, list | tuple) else x
+
+    metabolite_gene_pair_df["gene_pair"] = metabolite_gene_pair_df["gene_pair"].map(to_tuple)
+
     cell_com_gp_df = adata.uns["ct_ccc_results"]["cell_com_df_gp_sig"].copy()
+    cell_com_gp_df[["Gene 1", "Gene 2"]] = cell_com_gp_df[["Gene 1", "Gene 2"]].map(
+        lambda x: tuple(x) if isinstance(x, list) else x
+    )
     if restrict_significance in ["both", "gene pairs"]:
         ct_pairs_gp_set = {tuple(x) for x in cell_com_gp_df[["Cell Type 1", "Cell Type 2"]].values}
         cell_type_pairs = [ct_pair for ct_pair in cell_type_pairs if ct_pair in ct_pairs_gp_set]
-
-        cell_com_gp_df[["Gene 1", "Gene 2"]] = cell_com_gp_df[["Gene 1", "Gene 2"]].map(
-            lambda x: tuple(x) if isinstance(x, list) else x
-        )
 
         gene_pairs_set = {tuple(x) for x in cell_com_gp_df[["Gene 1", "Gene 2"]].values}
         metabolite_gene_pair_df = metabolite_gene_pair_df[
@@ -857,8 +863,16 @@ def compute_ct_interacting_cell_scores(
     index_of = _gene_index_lookup(genes)
     gene_pairs_sig_ind = []
     for pair in gene_pairs_sig:
-        idx1 = [index_of(g) for g in pair[0]] if isinstance(pair[0], list) else index_of(pair[0])
-        idx2 = [index_of(g) for g in pair[1]] if isinstance(pair[1], list) else index_of(pair[1])
+        idx1 = (
+            [index_of(g) for g in pair[0]]
+            if isinstance(pair[0], list | tuple)
+            else index_of(pair[0])
+        )
+        idx2 = (
+            [index_of(g) for g in pair[1]]
+            if isinstance(pair[1], list | tuple)
+            else index_of(pair[1])
+        )
         gene_pairs_sig_ind.append((idx1, idx2))
     gene_pair_sig_position = _first_index_by_key(gene_pairs_sig)
 
@@ -965,7 +979,7 @@ def compute_ct_interacting_cell_scores(
         counts_1 = []
         counts_2 = []
         for idx1, idx2 in gene_pairs_sig_ind:
-            if isinstance(idx1, list):
+            if isinstance(idx1, list | tuple):
                 c1 = (
                     counts[idx1, :].mean(dim=0)
                     if mean == "algebraic"
@@ -973,7 +987,7 @@ def compute_ct_interacting_cell_scores(
                 )
             else:
                 c1 = counts[idx1, :]
-            if isinstance(idx2, list):
+            if isinstance(idx2, list | tuple):
                 c2 = (
                     counts[idx2, :].mean(dim=0)
                     if mean == "algebraic"
@@ -1074,7 +1088,7 @@ def compute_ct_interacting_cell_scores(
         counts_1 = []
         counts_2 = []
         for idx1, idx2 in gene_pairs_sig_ind:
-            if isinstance(idx1, tuple):
+            if isinstance(idx1, list | tuple):
                 c1 = (
                     counts[idx1, :].mean(dim=0)
                     if mean == "algebraic"
@@ -1082,7 +1096,7 @@ def compute_ct_interacting_cell_scores(
                 )
             else:
                 c1 = counts[idx1, :]
-            if isinstance(idx2, tuple):
+            if isinstance(idx2, list | tuple):
                 c2 = (
                     counts[idx2, :].mean(dim=0)
                     if mean == "algebraic"
