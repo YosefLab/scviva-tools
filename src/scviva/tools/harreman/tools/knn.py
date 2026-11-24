@@ -72,6 +72,7 @@ def compute_knn_graph(
     use_gpu: bool | None = None,
     verbose: bool | None = False,
     random_state: int | np.random.Generator | None = 0,
+    n_jobs: int | None = None,
 ):
     """Computes the spatial proximity graph.
 
@@ -109,6 +110,9 @@ def compute_knn_graph(
         Seed (or generator) for the random tie-breaking in the tree-based
         KNN path (used only when ``tree`` is given), for reproducible
         neighbor selection. Defaults to ``0``.
+    n_jobs
+        Number of parallel jobs for the CPU (scikit-learn) neighbour search; ``None`` means 1,
+        ``-1`` all processors. Results do not depend on it.
     """
     start = time.time()
 
@@ -146,6 +150,7 @@ def compute_knn_graph(
             sample_key=sample_key,
             use_gpu=use_gpu,
             verbose=verbose,
+            n_jobs=n_jobs,
         )
     else:
         if distances_obsp_key is not None and distances_obsp_key in adata.obsp:
@@ -181,6 +186,7 @@ def compute_neighbors(
     sample_key: str | None = None,
     use_gpu: bool | None = None,
     verbose: bool | None = False,
+    n_jobs: int | None = None,
 ) -> None:
     """Compute a nearest-neighbors graph using either radius-based or k-nearest neighbors.
 
@@ -203,15 +209,17 @@ def compute_neighbors(
         ``None`` tries GPU and falls back to CPU; ``False`` forces CPU; ``True`` raises on failure.
     verbose : bool, optional (default: False)
         Whether to print progress and status messages.
+    n_jobs : int, optional (default: None)
+        Parallel jobs for the scikit-learn neighbour search (``None`` = 1, ``-1`` = all).
     """
     if compute_neighbors_on_key not in adata.obsm:
         raise ValueError(f"{compute_neighbors_on_key} not found in adata.obsm")
 
     coords = adata.obsm[compute_neighbors_on_key]
     n_cells = adata.n_obs
-    distances = lil_matrix((n_cells, n_cells))
 
     if sample_key is not None:
+        distances = lil_matrix((n_cells, n_cells))
         if verbose:
             print(f"Restricting graph within samples using '{sample_key}'...")
         adata.uns["sample_key"] = sample_key
@@ -238,9 +246,9 @@ def compute_neighbors(
                     logger.debug("GPU unavailable; falling back to sklearn for sample=%s.", sample)
             if dist is None:
                 if n_neighbors is not None:
-                    nn = NearestNeighbors(n_neighbors=n_neighbors + 1, algorithm="ball_tree").fit(
-                        sample_coords
-                    )
+                    nn = NearestNeighbors(
+                        n_neighbors=n_neighbors + 1, algorithm="ball_tree", n_jobs=n_jobs
+                    ).fit(sample_coords)
                     dist = nn.kneighbors_graph(sample_coords, mode="distance")
                 elif neighborhood_radius is not None:
                     dist = radius_neighbors_graph(
@@ -248,6 +256,7 @@ def compute_neighbors(
                         radius=neighborhood_radius,
                         mode="distance",
                         include_self=False,
+                        n_jobs=n_jobs,
                     )
                 else:
                     raise ValueError(
@@ -272,13 +281,17 @@ def compute_neighbors(
                 logger.debug("GPU unavailable; falling back to sklearn.")
         if dist is None:
             if n_neighbors is not None:
-                nn = NearestNeighbors(n_neighbors=n_neighbors + 1, algorithm="ball_tree").fit(
-                    coords
-                )
+                nn = NearestNeighbors(
+                    n_neighbors=n_neighbors + 1, algorithm="ball_tree", n_jobs=n_jobs
+                ).fit(coords)
                 dist = nn.kneighbors_graph(coords, mode="distance")
             elif neighborhood_radius is not None:
                 dist = radius_neighbors_graph(
-                    coords, radius=neighborhood_radius, mode="distance", include_self=False
+                    coords,
+                    radius=neighborhood_radius,
+                    mode="distance",
+                    include_self=False,
+                    n_jobs=n_jobs,
                 )
             else:
                 raise ValueError("Either n_neighbors or neighborhood_radius must be specified.")
