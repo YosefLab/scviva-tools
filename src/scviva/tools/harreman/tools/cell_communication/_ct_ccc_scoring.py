@@ -284,6 +284,10 @@ def run_ct_cell_communication_analysis(
         adata.uns["D"] = D_full.cpu().numpy()
     else:
         adata.uns["D"] = D.cpu().numpy()
+    # the degree arrays are dense (cell-type pairs x cells) and only needed for uns["D"]
+    del row_degrees, col_degrees, D
+    if used_ct_pairs_set < all_cell_types:
+        del D_full
 
     # Map gene_pairs to index
     index_of = _gene_index_lookup(genes)
@@ -1442,9 +1446,30 @@ def _metabolite_conditional_eg2(
     if tested:
         tested_mask[torch.as_tensor(tested, dtype=torch.long, device=device)] = True
     all_tested = bool(tested_mask.all())
+    out = torch.zeros(len(gene_pair_dict), dtype=C_u.dtype, device=device)
+    if all_tested:
+        # One gather of the gene pairs into metabolite order, then a contiguous slice each.
+        layout = corr_cache.get(("__layout__",))
+        if layout is None:
+            order = [i for idxs in gene_pair_dict.values() for i in idxs]
+            offsets = np.cumsum([0] + [len(idxs) for idxs in gene_pair_dict.values()]).tolist()
+            layout = corr_cache[("__layout__",)] = (
+                torch.as_tensor(order, dtype=torch.long, device=device),
+                offsets,
+            )
+        order_t, offsets = layout
+        C_by_metabolite = C_u.T[order_t]
+        for j, (metabolite, idxs) in enumerate(gene_pair_dict.items()):
+            entry = corr_cache.get(metabolite)
+            if entry is None:
+                idx_t = torch.as_tensor(idxs, dtype=torch.long, device=device)
+                y = yhat_u[idx_t]
+                entry = corr_cache[metabolite] = (idx_t, y @ y.T)
+            c = C_by_metabolite[offsets[j] : offsets[j + 1]]
+            out[j] = ((c @ c.T) * entry[1]).sum()
+        return out
     # gene pairs as contiguous rows, so each metabolite gathers rows rather than strided columns
     C_rows = C_u.T.contiguous()
-    out = torch.zeros(len(gene_pair_dict), dtype=C_u.dtype, device=device)
     for j, (metabolite, idxs) in enumerate(gene_pair_dict.items()):
         entry = corr_cache.get(metabolite)
         if entry is None:
@@ -1452,10 +1477,6 @@ def _metabolite_conditional_eg2(
             y = yhat_u[idx_t]
             entry = corr_cache[metabolite] = (idx_t, y @ y.T)
         idx_t, corr = entry
-        if all_tested:
-            c = C_rows[idx_t]
-            out[j] = ((c @ c.T) * corr).sum()
-            continue
         keep = tested_mask[idx_t]
         if not bool(keep.any()):
             continue
