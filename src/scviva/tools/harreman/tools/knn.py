@@ -470,18 +470,31 @@ def get_non_redundant_weights(adata: AnnData):
 
 
 def make_weights_non_redundant(weights):
-    """Collapse reciprocal weights into one triangle of the matrix."""
-    w_no_redundant = weights.copy()
+    """Collapse reciprocal weights into one triangle of the matrix.
 
-    rows, cols = w_no_redundant.nonzero()
-    upper_diag_mask = rows < cols
-    upper_rows, upper_cols = rows[upper_diag_mask], cols[upper_diag_mask]
+    For every stored nonzero ``w[i, j]`` with ``i < j``: ``w[i, j] += w[j, i]`` and ``w[j, i]``
+    is removed. Lower-triangle entries without a nonzero upper partner and the diagonal are kept;
+    zeros are dropped. Computed with sparse algebra on the strict triangles (linear in nnz):
+    ``U + (L^T * P) + (L - L * P^T) + diag`` with ``P`` the pattern of ``U``.
+    """
+    from scipy.sparse import diags as sp_diags
+    from scipy.sparse import issparse
+    from scipy.sparse import tril as sp_tril
+    from scipy.sparse import triu as sp_triu
 
-    w_no_redundant[upper_rows, upper_cols] += w_no_redundant[upper_cols, upper_rows]
-    w_no_redundant[upper_cols, upper_rows] = 0
-    w_no_redundant.eliminate_zeros()
-
-    return w_no_redundant
+    w = csr_matrix(weights, copy=True) if not issparse(weights) else weights.tocsr(copy=True)
+    w.sum_duplicates()
+    w.eliminate_zeros()
+    upper = sp_triu(w, k=1, format="csr")
+    lower = sp_tril(w, k=-1, format="csr")
+    pattern = upper.copy()
+    pattern.data = np.ones_like(pattern.data)
+    folded = upper + lower.T.tocsr().multiply(pattern)  # w_ij + w_ji on nonzero upper entries
+    unpaired = lower - lower.multiply(pattern.T.tocsr())  # lower entries without upper partner
+    out = (folded + unpaired + sp_diags(w.diagonal())).tocsr()
+    out.sum_duplicates()
+    out.eliminate_zeros()
+    return out if type(out) is type(w) else type(w)(out)
 
 
 def tree_neighbors_and_weights(adata, tree, n_neighbors, random_state=0):
