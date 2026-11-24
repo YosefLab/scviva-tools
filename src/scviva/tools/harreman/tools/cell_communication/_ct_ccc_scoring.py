@@ -466,6 +466,59 @@ def run_ct_cell_communication_analysis(
                 W_sq_data = W.values() ** 2
                 W_sq = torch.sparse_coo_tensor(W.indices(), W_sq_data, W.shape, device=W.device)
                 EG2_gp[ct_pair] = (X1_sq.T * torch.sparse.mm(W_sq, X2_sq.T)).sum(0)
+        else:
+            # Null: cells permuted jointly within each cell type (both genes). The gene-pair second
+            # moment is sum_ij w_ij^2 (Wtot2); gene pairs of a metabolite covary through the
+            # within-type correlations of their a genes (sender type) and b genes (receiver type):
+            # Cov(S_p, S_q) ~ Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q). Within one cell type
+            # (t = u) the reversed edges add
+            # sum_ij w_ij w_ji * corr_t(a_p, b_q) * corr_t(b_p, a_q),
+            # which is what makes (L, R) and (R, L) in the same metabolite identical scores.
+            labels = np.asarray(cell_types.values).astype(str)
+
+            def cells_of(ct):
+                return torch.as_tensor(
+                    np.flatnonzero(labels == ct), dtype=torch.long, device=counts_1.device
+                )
+
+            corr_a = {
+                ct: _metabolite_corr_blocks(counts_1[:, cells_of(ct)], gene_pair_dict)
+                for ct in dict.fromkeys(str(c[0]) for c in cell_type_pairs)
+            }
+            corr_b = {
+                ct: _metabolite_corr_blocks(counts_2[:, cells_of(ct)], gene_pair_dict)
+                for ct in dict.fromkeys(str(c[1]) for c in cell_type_pairs)
+            }
+            corr_ab = {
+                ct: _metabolite_corr_blocks(
+                    counts_1[:, cells_of(ct)], gene_pair_dict, counts_2[:, cells_of(ct)]
+                )
+                for ct in dict.fromkeys(
+                    str(c[0]) for c in cell_type_pairs if str(c[0]) == str(c[1])
+                )
+            }
+            EG2_m = torch.zeros(
+                (len(cell_type_pairs), len(gene_pair_dict)),
+                dtype=stats_dtype(counts_1.device),
+                device=counts_1.device,
+            )
+            for ct_pair, (t, u) in enumerate(cell_type_pairs):
+                tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[ct_pair]), [])
+                EG2_m[ct_pair] = Wtot2[ct_pair] * _metabolite_joint_corr_sum(
+                    corr_a[str(t)], corr_b[str(u)], gene_pair_dict, tested, counts_1.shape[0]
+                )
+                if str(t) == str(u):
+                    EG2_m[ct_pair] += _reverse_edge_weight(W_ct[ct_pair]) * (
+                        _metabolite_joint_corr_sum(
+                            corr_ab[str(t)],
+                            corr_ab[str(t)],
+                            gene_pair_dict,
+                            tested,
+                            counts_1.shape[0],
+                            transpose_b=True,
+                        )
+                    )
+            del corr_a, corr_b, corr_ab
 
         Z_gp, Z_m = compute_ct_p_results(
             cs_gp,
@@ -1246,6 +1299,74 @@ def compute_ct_interacting_cell_scores(
         )
 
     return
+
+
+def _reverse_edge_weight(W: torch.Tensor) -> torch.Tensor:
+    """sum_ij w_ij * w_ji of a sparse square weight matrix (0 when it has no edges)."""
+    if W._nnz() == 0:
+        return torch.zeros((), dtype=W.dtype, device=W.device)
+    return torch.sparse.sum(W * W.t().coalesce())
+
+
+def _metabolite_corr_blocks(
+    x: torch.Tensor, gene_pair_dict: dict, x2: torch.Tensor | None = None
+) -> list[torch.Tensor]:
+    """Per metabolite, the correlation matrix (over the given cells) of its gene pairs' values.
+
+    ``x`` is (gene pairs x cells) for the cells of one type; rows are scaled to unit norm, so each
+    block is (x_p . x_q) / (|x_p| |x_q|), with 1 on the diagonal (0 for an all-zero row). With
+    ``x2`` (same shape), the cross-correlation blocks (x_p . x2_q) / (|x_p| |x2_q|).
+    """
+
+    def unit_rows(v):
+        norms = torch.sqrt((v**2).sum(dim=1, keepdim=True))
+        return torch.where(norms > 0, v / torch.where(norms > 0, norms, 1.0), torch.zeros_like(v))
+
+    # one gather of the gene pairs into metabolite order, then a contiguous slice per metabolite
+    order = [i for idxs in gene_pair_dict.values() for i in idxs]
+    if not order:
+        return []
+    order_t = torch.as_tensor(order, dtype=torch.long, device=x.device)
+    xs = unit_rows(x[order_t])
+    x2s = xs if x2 is None else unit_rows(x2[order_t])
+    blocks, start = [], 0
+    for idxs in gene_pair_dict.values():
+        end = start + len(idxs)
+        blocks.append(xs[start:end] @ x2s[start:end].T)
+        start = end
+    return blocks
+
+
+def _metabolite_joint_corr_sum(
+    blocks_a: list[torch.Tensor],
+    blocks_b: list[torch.Tensor],
+    gene_pair_dict: dict,
+    tested: list[int],
+    n_gene_pairs: int,
+    transpose_b: bool = False,
+) -> torch.Tensor:
+    """Sum of A[p, q] * B[p, q] over each metabolite's tested gene pairs.
+
+    With ``transpose_b``, B[q, p]. With the correlation blocks this is
+    sum_{p,q} corr_t(a_p, a_q) * corr_u(b_p, b_q).
+    """
+    device = blocks_a[0].device if blocks_a else "cpu"
+    dtype = blocks_a[0].dtype if blocks_a else torch.float64
+    tested_mask = torch.zeros(n_gene_pairs, dtype=torch.bool, device=device)
+    tested = list(tested)
+    if tested:
+        tested_mask[torch.as_tensor(tested, dtype=torch.long, device=device)] = True
+    all_tested = bool(tested_mask.all())
+    out = torch.zeros(len(gene_pair_dict), dtype=dtype, device=device)
+    for j, idxs in enumerate(gene_pair_dict.values()):
+        prod = blocks_a[j] * (blocks_b[j].T if transpose_b else blocks_b[j])
+        if all_tested:
+            out[j] = prod.sum()
+            continue
+        keep = tested_mask[torch.as_tensor(idxs, dtype=torch.long, device=device)]
+        if bool(keep.any()):
+            out[j] = prod[keep][:, keep].sum()
+    return out
 
 
 def _metabolite_conditional_eg2(

@@ -24,7 +24,7 @@ M = 400
 CT_PAIRS = [("T", "T"), ("T", "U"), ("U", "T"), ("U", "U")]
 
 
-def _data(seed=0):
+def _data(seed=0, fix_ct="all"):
     rng = np.random.default_rng(seed)
     radius = np.sqrt(N_CELLS * 100.0 / np.pi)
     r = radius * np.sqrt(rng.random(N_CELLS))
@@ -53,6 +53,14 @@ def _data(seed=0):
             p1, p2 = (f"{base}_A1", f"{base}_B"), (f"{base}_A2", f"{base}_B")  # share gene b
             pairs += [p1, p2]
             metabolites[base] = {"gene_pair": [p1, p2], "gene_type": [("LIG", "REC")] * 2}
+    for k in range(4):  # both orientations of one LR pair in a metabolite (as with ct_specific)
+        lig, rec = rng.poisson(np.exp(0.5 * field(30.0))), rng.poisson(1.0, N_CELLS)
+        base = f"rev{k}"
+        cols += [lig, rec]
+        names += [f"{base}_L", f"{base}_R"]
+        p1, p2 = (f"{base}_L", f"{base}_R"), (f"{base}_R", f"{base}_L")
+        pairs += [p1, p2]
+        metabolites[base] = {"gene_pair": [p1, p2], "gene_type": [("LIG", "REC"), ("REC", "LIG")]}
     x = np.column_stack(cols).astype(float)
     adata = ad.AnnData(
         X=x,
@@ -77,7 +85,7 @@ def _data(seed=0):
     )
     adata.uns.update(
         {
-            "fix_ct": "all",
+            "fix_ct": fix_ct,
             "cell_type_key": "lab",
             "gene_pairs": pairs,
             "cell_type_pairs": list(CT_PAIRS),
@@ -104,6 +112,12 @@ def _data(seed=0):
 @pytest.fixture(scope="module")
 def adata():
     return _data()
+
+
+@pytest.fixture(scope="module")
+def adata_joint():
+    """fix_ct=None: both genes' cells permuted jointly within each cell type."""
+    return _data(fix_ct=None)
 
 
 def _level(adata, level):
@@ -152,6 +166,25 @@ def test_metabolite_test_is_calibrated(adata):
     """Each metabolite sums two gene pairs that share gene b and have co-expressed a genes, so the
     metabolite variance needs the covariance between its gene pairs, not only their sum."""
     _, eg2, perm, zperm, keep = _level(adata, "m")
+    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
+    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
+    assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
+    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
+    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+
+
+def test_gene_pair_test_is_calibrated_joint_permutation(adata_joint):
+    _, eg2, perm, zperm, keep = _level(adata_joint, "gp")
+    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
+    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
+    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
+    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+
+
+def test_metabolite_test_is_calibrated_joint_permutation(adata_joint):
+    """With fix_ct=None the metabolite variance needs Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q)
+    between its gene pairs (here: shared gene b, co-expressed a genes)."""
+    _, eg2, perm, zperm, keep = _level(adata_joint, "m")
     ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
     assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
     assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
