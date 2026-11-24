@@ -420,14 +420,44 @@ def run_ct_cell_communication_analysis(
         adata.uns["ct_ccc_results"]["p"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         EG2_gp = torch.zeros_like(cs_gp) if fix_ct or fix_gp else Wtot2
+        EG2_m = None
         if fix_ct:
             # Null: gene a fixed in the sender type t, gene b permuted within the receiver type u.
             # With c_j = sum_i w_ij x_{a,i}, the score is sum_j c_j x_{b,j} and its variance given
             # x_a is sum_j c_j^2 = sum_j (sum_i w_ij x_{a,i})^2 (standardised x_b), including the
-            # cross terms between sender cells that share a receiver.
-            for ct_pair in range(len(cell_type_pairs)):
-                C = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)
-                EG2_gp[ct_pair] = (C**2).sum(0)
+            # cross terms between sender cells that share a receiver. A metabolite score sums
+            # gene-pair scores whose b genes are permuted together, so its variance also has the
+            # covariances (c_p . c_q) * corr_u(b_p, b_q) between its gene pairs.
+            receiver_labels = np.asarray(cell_types.values).astype(str)
+            EG2_m = torch.zeros(
+                (len(cell_type_pairs), len(gene_pair_dict)),
+                dtype=stats_dtype(counts_1.device),
+                device=counts_1.device,
+            )
+            for receiver in dict.fromkeys(str(ct[1]) for ct in cell_type_pairs):
+                u_idx = torch.as_tensor(
+                    np.flatnonzero(receiver_labels == receiver),
+                    dtype=torch.long,
+                    device=counts_1.device,
+                )
+                yhat_u = counts_2[:, u_idx]
+                norms = torch.sqrt((yhat_u**2).sum(dim=1, keepdim=True))
+                yhat_u = torch.where(
+                    norms > 0,
+                    yhat_u / torch.where(norms > 0, norms, 1.0),
+                    torch.zeros_like(yhat_u),
+                )
+                corr_cache = {}
+                for ct_pair in range(len(cell_type_pairs)):
+                    if str(cell_type_pairs[ct_pair][1]) != receiver:
+                        continue
+                    C = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)
+                    EG2_gp[ct_pair] = (C**2).sum(0)
+                    tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[ct_pair]), [])
+                    EG2_m[ct_pair] = _metabolite_conditional_eg2(
+                        C[u_idx], yhat_u, gene_pair_dict, tested, corr_cache
+                    )
+                del yhat_u, corr_cache
         elif fix_gp:
             X1_sq = counts_1**2
             X2_sq = counts_2**2
@@ -445,6 +475,7 @@ def run_ct_cell_communication_analysis(
             EG2_gp,
             cell_type_key,
             gene_pair_dict,
+            EG2_m=EG2_m,
         )
 
         # Convert tensors to numpy for statsmodels and pandas
@@ -604,6 +635,7 @@ def run_ct_cell_communication_analysis(
                     EG2_gp,
                     cell_type_key,
                     gene_pair_dict,
+                    EG2_m=EG2_m,
                 )
                 gp_zs_perm_array[:, :, i] = Z_gp_perm
                 gp_pvals_perm_array[:, :, i] = torch.tensor(
@@ -1216,6 +1248,50 @@ def compute_ct_interacting_cell_scores(
     return
 
 
+def _metabolite_conditional_eg2(
+    C_u: torch.Tensor,
+    yhat_u: torch.Tensor,
+    gene_pair_dict: dict,
+    tested: list[int],
+    corr_cache: dict,
+) -> torch.Tensor:
+    """Conditional second moment of each metabolite score for one cell-type pair (fix_ct null).
+
+    ``C_u`` holds c_j = sum_i w_ij x_{a,i} at the receiver cells (cells x gene pairs) and
+    ``yhat_u`` the b-side values at the same cells, scaled to unit norm (gene pairs x cells). For
+    the gene pairs of a metabolite tested in this pair, the score variance is
+    sum_{p,q} (c_p . c_q) corr(b_p, b_q); with a single pair it reduces to the gene-pair second
+    moment. Index tensors and correlation blocks depend only on the receiver type and are cached
+    in ``corr_cache`` (keyed by metabolite).
+    """
+    device = C_u.device
+    tested_mask = torch.zeros(C_u.shape[1], dtype=torch.bool, device=device)
+    tested = list(tested)
+    if tested:
+        tested_mask[torch.as_tensor(tested, dtype=torch.long, device=device)] = True
+    all_tested = bool(tested_mask.all())
+    # gene pairs as contiguous rows, so each metabolite gathers rows rather than strided columns
+    C_rows = C_u.T.contiguous()
+    out = torch.zeros(len(gene_pair_dict), dtype=C_u.dtype, device=device)
+    for j, (metabolite, idxs) in enumerate(gene_pair_dict.items()):
+        entry = corr_cache.get(metabolite)
+        if entry is None:
+            idx_t = torch.as_tensor(idxs, dtype=torch.long, device=device)
+            y = yhat_u[idx_t]
+            entry = corr_cache[metabolite] = (idx_t, y @ y.T)
+        idx_t, corr = entry
+        if all_tested:
+            c = C_rows[idx_t]
+            out[j] = ((c @ c.T) * corr).sum()
+            continue
+        keep = tested_mask[idx_t]
+        if not bool(keep.any()):
+            continue
+        c = C_rows[idx_t[keep]]
+        out[j] = ((c @ c.T) * corr[keep][:, keep]).sum()
+    return out
+
+
 def compute_ct_p_results(
     C_gp: torch.Tensor,
     C_m: torch.Tensor,
@@ -1224,8 +1300,12 @@ def compute_ct_p_results(
     EG2_gp: torch.Tensor,
     cell_type_key: str | None,
     gene_pair_dict: dict,
+    EG2_m: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute cell type-aware parametric Z-scores."""
+    """Compute cell type-aware parametric Z-scores.
+
+    ``EG2_m`` overrides the metabolite second moment (by default the sum of the gene-pair ones).
+    """
     EG2_gp = EG2_gp.unsqueeze(1).expand(-1, C_gp.shape[1]) if len(EG2_gp.shape) == 1 else EG2_gp
 
     stdG = torch.sqrt(EG2_gp)
@@ -1233,14 +1313,17 @@ def compute_ct_p_results(
 
     Z_gp = C_gp / stdG
 
-    EG2_m = compute_metabolite_cs_ct(
-        EG2_gp,
-        cell_type_key,
-        gene_pair_dict,
-        gene_pairs_per_ct_pair_ind,
-        ct_specific_gene_pairs,
-        interacting_cell_scores=False,
-    )
+    if EG2_m is None:
+        EG2_m = compute_metabolite_cs_ct(
+            EG2_gp,
+            cell_type_key,
+            gene_pair_dict,
+            gene_pairs_per_ct_pair_ind,
+            ct_specific_gene_pairs,
+            interacting_cell_scores=False,
+        )
+    else:
+        EG2_m = EG2_m.clone()
     if not isinstance(EG2_m, torch.Tensor):
         device = EG2_gp.device
         EG2_m = torch.tensor(EG2_m, device=device, dtype=stats_dtype(device))
