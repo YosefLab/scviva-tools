@@ -37,6 +37,11 @@ def compute_max_cs_gp(vals: torch.Tensor, node_degrees: torch.Tensor) -> torch.T
     return 0.5 * torch.sum(node_degrees * vals**2)
 
 
+def _ct_pair_slices(weights_ct_pairs: torch.Tensor, n_ct_pairs: int) -> list[torch.Tensor]:
+    """The coalesced 2-D weight matrix of each cell-type pair, sliced once from the 3-D tensor."""
+    return [weights_ct_pairs[k].coalesce() for k in range(n_ct_pairs)]
+
+
 def compute_max_cs(
     node_degrees: torch.Tensor,
     counts: torch.Tensor,
@@ -47,7 +52,8 @@ def compute_max_cs(
 
     The score depends only on the first side of each pair, so single-gene first sides are reduced
     once per distinct gene (in blocks of at most ``max_block_elements`` matrix entries) and indexed
-    back to the pairs; complexes (list first sides) keep the per-pair call.
+    back to the pairs; complexes (list first sides) are computed once per distinct complex with
+    the per-pair call.
     """
     result = torch.empty(len(gene_pairs_ind), dtype=counts.dtype, device=counts.device)
 
@@ -63,9 +69,13 @@ def compute_max_cs(
             vals = counts[unique_genes[start : start + block]]
             per_gene[start : start + block] = 0.5 * torch.sum(node_degrees * vals**2, dim=1)
         result[torch.tensor(single, dtype=torch.long, device=counts.device)] = per_gene[inverse]
+    per_complex: dict = {}
     for i, (g1, _) in enumerate(gene_pairs_ind):
         if isinstance(g1, list):
-            result[i] = compute_max_cs_gp(counts[g1].mean(dim=0), node_degrees)
+            key = tuple(g1)
+            if key not in per_complex:
+                per_complex[key] = compute_max_cs_gp(counts[g1].mean(dim=0), node_degrees)
+            result[i] = per_complex[key]
 
     return result
 

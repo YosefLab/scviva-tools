@@ -20,6 +20,7 @@ from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
+    _ct_pair_slices,
     _first_index_by_key,
     _gene_index_lookup,
     _pair_key,
@@ -243,6 +244,7 @@ def run_ct_cell_communication_analysis(
     weights_ct_pairs = create_weights_ct_pairs(
         weights.tocoo(), cell_types, cell_type_pairs, device
     )
+    W_ct = _ct_pair_slices(weights_ct_pairs, len(cell_type_pairs))
 
     row_degrees = torch.sparse.sum(weights_ct_pairs, dim=2).to_dense()
     col_degrees = torch.sparse.sum(weights_ct_pairs, dim=1).to_dense()
@@ -383,7 +385,7 @@ def run_ct_cell_communication_analysis(
         # Compute CCC scores
         cs_gp = torch.zeros((len(cell_type_pairs), counts_1.shape[0]), device=counts_1.device)
         for ct_pair in range(len(cell_type_pairs)):
-            W = weights_ct_pairs[ct_pair].coalesce()
+            W = W_ct[ct_pair]
             WX2t = torch.sparse.mm(W, counts_2.T)
             cs_gp[ct_pair] = (counts_1.T * WX2t).sum(0)
         adata.uns["ct_ccc_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
@@ -400,19 +402,19 @@ def run_ct_cell_communication_analysis(
 
         EG2_gp = torch.zeros_like(cs_gp) if fix_ct or fix_gp else Wtot2
         if fix_ct:
+            X1_sq = counts_1**2
             for ct_pair in range(len(cell_type_pairs)):
-                W = weights_ct_pairs[ct_pair].coalesce()
+                W = W_ct[ct_pair]
                 W_sq_data = W.values() ** 2
                 W_sq = torch.sparse_coo_tensor(W.indices(), W_sq_data, W.shape, device=W.device)
-                X1_sq = counts_1**2
                 EG2_gp[ct_pair] = torch.sparse.mm(W_sq, X1_sq.T).sum(0)
         elif fix_gp:
+            X1_sq = counts_1**2
+            X2_sq = counts_2**2
             for ct_pair in range(len(cell_type_pairs)):
-                W = weights_ct_pairs[ct_pair].coalesce()
+                W = W_ct[ct_pair]
                 W_sq_data = W.values() ** 2
                 W_sq = torch.sparse_coo_tensor(W.indices(), W_sq_data, W.shape, device=W.device)
-                X1_sq = counts_1**2
-                X2_sq = counts_2**2
                 EG2_gp[ct_pair] = (X1_sq.T * torch.sparse.mm(W_sq, X2_sq.T)).sum(0)
 
         Z_gp, Z_m = compute_ct_p_results(
@@ -497,7 +499,7 @@ def run_ct_cell_communication_analysis(
         else:
             cs_gp = torch.zeros((len(cell_type_pairs), counts_1.shape[0]), device=counts_1.device)
             for ct_pair in range(len(cell_type_pairs)):
-                W = weights_ct_pairs[ct_pair].coalesce()
+                W = W_ct[ct_pair]
                 WX2t = torch.sparse.mm(W, counts_2.T)
                 cs_gp[ct_pair] = (counts_1.T * WX2t).sum(0)
             adata.uns["ct_ccc_results"]["np"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
@@ -538,6 +540,7 @@ def run_ct_cell_communication_analysis(
                 weights_ct_pairs = create_weights_ct_pairs(
                     weights.tocoo(), shuffled_cell_types, cell_type_pairs, device
                 )
+                W_ct = _ct_pair_slices(weights_ct_pairs, len(cell_type_pairs))
             else:
                 cell_type_labels = torch.tensor(
                     cell_types.astype("category").cat.codes.values, device=counts_1.device
@@ -555,7 +558,7 @@ def run_ct_cell_communication_analysis(
 
             cs_gp = torch.zeros((len(cell_type_pairs), c1_perm.shape[0]), device=c1_perm.device)
             for ct_pair in range(len(cell_type_pairs)):
-                W = weights_ct_pairs[ct_pair].coalesce()
+                W = W_ct[ct_pair]
                 WX2t = torch.sparse.mm(W, c2_perm.T)
                 cs_gp[ct_pair] = (c1_perm.T * WX2t).sum(0)
             perm_cs_gp[:, :, i] = cs_gp
@@ -878,6 +881,7 @@ def compute_ct_interacting_cell_scores(
     weights_ct_pairs = create_weights_ct_pairs(
         weights.tocoo(), cell_types, cell_type_pairs, device
     )
+    W_ct = _ct_pair_slices(weights_ct_pairs, len(cell_type_pairs))
 
     gene_pairs_per_ct_pair_sig = {}
     for ct_pair in gene_pairs_per_ct_pair.keys():
@@ -992,7 +996,7 @@ def compute_ct_interacting_cell_scores(
             (len(cell_type_pairs), counts_1.shape[1], counts_1.shape[0]), device=counts_1.device
         )
         for ct_pair in range(len(cell_type_pairs)):
-            W = weights_ct_pairs[ct_pair].coalesce()
+            W = W_ct[ct_pair]
             WX2t = torch.sparse.mm(W, counts_2.T)
             cs_gp[ct_pair] = counts_1.T * WX2t
         adata.uns["ct_interacting_cell_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
@@ -1110,7 +1114,7 @@ def compute_ct_interacting_cell_scores(
                 device=counts_1.device,
             )
             for ct_pair in range(len(cell_type_pairs)):
-                W = weights_ct_pairs[ct_pair].coalesce()
+                W = W_ct[ct_pair]
                 WX2t = torch.sparse.mm(W, counts_2.T)
                 cs_gp[ct_pair] = counts_1.T * WX2t
             adata.uns["ct_interacting_cell_results"]["np"]["gp"]["cs"] = (
