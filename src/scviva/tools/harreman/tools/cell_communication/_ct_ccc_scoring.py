@@ -421,12 +421,13 @@ def run_ct_cell_communication_analysis(
 
         EG2_gp = torch.zeros_like(cs_gp) if fix_ct or fix_gp else Wtot2
         if fix_ct:
-            X1_sq = counts_1**2
+            # Null: gene a fixed in the sender type t, gene b permuted within the receiver type u.
+            # With c_j = sum_i w_ij x_{a,i}, the score is sum_j c_j x_{b,j} and its variance given
+            # x_a is sum_j c_j^2 = sum_j (sum_i w_ij x_{a,i})^2 (standardised x_b), including the
+            # cross terms between sender cells that share a receiver.
             for ct_pair in range(len(cell_type_pairs)):
-                W = W_ct[ct_pair]
-                W_sq_data = W.values() ** 2
-                W_sq = torch.sparse_coo_tensor(W.indices(), W_sq_data, W.shape, device=W.device)
-                EG2_gp[ct_pair] = torch.sparse.mm(W_sq, X1_sq.T).sum(0)
+                C = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)
+                EG2_gp[ct_pair] = (C**2).sum(0)
         elif fix_gp:
             X1_sq = counts_1**2
             X2_sq = counts_2**2
