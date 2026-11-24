@@ -1,6 +1,7 @@
 import itertools
 import logging
 import time
+import weakref
 from math import ceil
 
 import numpy as np
@@ -423,6 +424,49 @@ def compute_weights(
     adata.obsp["weights"] = weights_norm
 
     return
+
+
+# In-process cache of make_weights_non_redundant(adata.obsp["weights"]), keyed by the identity of
+# the weights matrix object and validated with a cheap fingerprint, so autocorrelation, pairwise
+# correlation, module scores and CCC scoring fold the graph once instead of once per call/module.
+# Nothing is written to the AnnData object.
+_NON_REDUNDANT_CACHE: dict = {}
+
+
+def _weights_fingerprint(weights):
+    data = np.asarray(weights.data)
+    return (
+        type(weights).__name__,
+        tuple(weights.shape),
+        int(weights.nnz),
+        float(np.sum(data)),
+        float(np.sum(data * data)),
+        int(np.sum(getattr(weights, "indices", np.zeros(0)), dtype=np.int64)),
+    )
+
+
+def get_non_redundant_weights(adata: AnnData):
+    """``make_weights_non_redundant(adata.obsp["weights"])``, computed once per weights matrix.
+
+    The result is cached in-process for as long as the same ``adata.obsp["weights"]`` object is
+    alive and unchanged (shape, nnz and value/index checksums); replacing or modifying the weights
+    recomputes it. Callers must not modify the returned matrix in place.
+    """
+    weights = adata.obsp["weights"]
+    key = id(weights)
+    fp = _weights_fingerprint(weights)
+    hit = _NON_REDUNDANT_CACHE.get(key)
+    if hit is not None:
+        ref, cached_fp, w_nr = hit
+        if ref() is weights and cached_fp == fp:
+            return w_nr
+    w_nr = make_weights_non_redundant(weights)
+    try:
+        ref = weakref.ref(weights, lambda _r, k=key: _NON_REDUNDANT_CACHE.pop(k, None))
+    except TypeError:  # not weak-referenceable: don't cache
+        return w_nr
+    _NON_REDUNDANT_CACHE[key] = (ref, fp, w_nr)
+    return w_nr
 
 
 def make_weights_non_redundant(weights):
