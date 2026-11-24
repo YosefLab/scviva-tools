@@ -153,10 +153,10 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9,
         for sample in adata.obs[sample_key].unique():
             subset = np.where(adata.obs[sample_key] == sample)[0]
             counts_sub[:, subset] = center_counts_torch(
-                counts_sub[:, subset], num_umi[subset], model
+                counts_sub[:, subset], num_umi[subset], model, inplace=True
             )
     else:
-        counts_sub = center_counts_torch(counts_sub, num_umi, model)
+        counts_sub = center_counts_torch(counts_sub, num_umi, model, inplace=True)
 
     # Smooth the counts using weights
     out = _spmm(w_sym, counts_sub.T)  # (cells x genes)

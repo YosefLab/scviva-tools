@@ -63,6 +63,15 @@ def danb_model_torch(counts: torch.Tensor, umi_counts: torch.Tensor, eps: float 
     # Unbiased sample variance (N / (N - 1))
     var_gene = (diff**2).mean(dim=1) * N / (N - 1)  # [genes]
 
+    size = _danb_size(tj, total, umi_counts, var_gene, N, eps)  # [genes, 1]
+    var = mu * (1 + mu / size)  # [genes, cells]
+    x2 = var + mu**2  # [genes, cells]
+
+    return mu, var, x2
+
+
+def _danb_size(tj, total, umi_counts, var_gene, N, eps=1e-10):
+    """DANB size (inverse overdispersion) per gene, shape [genes, 1]."""
     numerator = ((tj**2) / total).squeeze() * (umi_counts**2).sum() / total  # [genes]
     denominator = (N - 1) * var_gene - tj.squeeze()  # [genes]
     size = numerator / (denominator + eps)  # [genes]
@@ -71,11 +80,7 @@ def danb_model_torch(counts: torch.Tensor, umi_counts: torch.Tensor, eps: float 
     size = torch.where(size < 0, torch.tensor(1e9, device=size.device), size)
     size = torch.clamp(size, min=eps)
 
-    size = size.unsqueeze(1)  # [genes, 1] for broadcasting
-    var = mu * (1 + mu / size)  # [genes, cells]
-    x2 = var + mu**2  # [genes, cells]
-
-    return mu, var, x2
+    return size.unsqueeze(1)  # [genes, 1] for broadcasting
 
 
 def ct_danb_model(gene_counts, umi_counts, cell_types):
@@ -186,6 +191,23 @@ def bernoulli_model_linear_torch(gene_detects, umi_counts, n_bins=30, eps=1e-10)
 
     Returns mu, var, x2 each of shape [genes, cells].
     """
+    b0, b1, log_umi = _bernoulli_linear_coeffs(gene_detects, umi_counts, n_bins=n_bins, eps=eps)
+    logit_pred = b0[:, None] + b1[:, None] * log_umi[None, :]  # [genes, cells]
+    detect_p = torch.sigmoid(logit_pred)  # [genes, cells]
+
+    mu = detect_p
+    var = detect_p * (1 - detect_p)
+    x2 = detect_p
+
+    return mu, var, x2
+
+
+def _bernoulli_linear_coeffs(gene_detects, umi_counts, n_bins=30, eps=1e-10):
+    """Per-gene logit-linear coefficients of the Bernoulli detection model.
+
+    Returns ``(b0, b1, log_umi)`` with ``logit(p_gc) = b0[g] + b1[g] * log_umi[c]``; the
+    [genes, cells] expansion is left to the caller so it can be done in place.
+    """
     device = gene_detects.device
     log_umi = torch.log10(umi_counts.clamp(min=eps))  # [cells]
 
@@ -226,14 +248,7 @@ def bernoulli_model_linear_torch(gene_detects, umi_counts, n_bins=30, eps=1e-10)
     b = XT_X_inv @ (XT @ logit_y.T)  # [2, genes]
 
     b0, b1 = b[0], b[1]  # [genes]
-    logit_pred = b0[:, None] + b1[:, None] * log_umi[None, :]  # [genes, cells]
-    detect_p = torch.sigmoid(logit_pred)  # [genes, cells]
-
-    mu = detect_p
-    var = detect_p * (1 - detect_p)
-    x2 = detect_p
-
-    return mu, var, x2
+    return b0, b1, log_umi
 
 
 bernoulli_model_torch = bernoulli_model_linear_torch
@@ -318,8 +333,17 @@ def normal_model_torch(counts: torch.Tensor, umi_counts: torch.Tensor, eps: floa
         var: Tensor of shape [genes, cells], constant variance per gene.
         x2: Tensor of shape [genes, cells], mu^2 + var.
     """
+    mu = _normal_mu(counts, umi_counts, eps)  # [genes, cells]
+    var = ((counts - mu) ** 2).mean(dim=1, keepdim=True)  # [genes, 1]
+    var = var.expand_as(mu)  # [genes, cells]
+    x2 = mu**2 + var  # [genes, cells]
+
+    return mu, var, x2
+
+
+def _normal_mu(counts: torch.Tensor, umi_counts: torch.Tensor, eps: float = 1e-10):
+    """Per-gene linear regression on UMI counts; returns the fitted mean [genes, cells]."""
     device = counts.device
-    genes, cells = counts.shape
 
     # Design matrix X: [cells, 2]
     ones = torch.ones_like(umi_counts).unsqueeze(1)  # [cells, 1]
@@ -337,12 +361,7 @@ def normal_model_torch(counts: torch.Tensor, umi_counts: torch.Tensor, eps: floa
     Y = counts.T  # [cells, genes]
     B = XT_X_inv @ (XT @ Y)  # [2, genes]
 
-    mu = (X @ B).T  # [genes, cells]
-    var = ((counts - mu) ** 2).mean(dim=1, keepdim=True)  # [genes, 1]
-    var = var.expand_as(mu)  # [genes, cells]
-    x2 = mu**2 + var  # [genes, cells]
-
-    return mu, var, x2
+    return (X @ B).T  # [genes, cells]
 
 
 def none_model(gene_counts, umi_counts):

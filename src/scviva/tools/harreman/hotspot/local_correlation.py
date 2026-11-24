@@ -95,7 +95,7 @@ def compute_local_correlation(
     counts = torch.tensor(counts, dtype=dtype, device=device)
 
     # Center values
-    counts = standardize_counts(adata, counts, model, num_umi, sample_specific)
+    counts = standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=True)
 
     # Compute weights
     weights = make_weights_non_redundant(adata.obsp["weights"]).tocsr()
