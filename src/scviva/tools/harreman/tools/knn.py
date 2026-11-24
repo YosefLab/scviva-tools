@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import sparse
 from anndata import AnnData
-from scipy.sparse import csr_matrix, lil_matrix
+from scipy.sparse import csr_array, csr_matrix, lil_matrix
 from sklearn.neighbors import NearestNeighbors, radius_neighbors_graph
 from sklearn.preprocessing import normalize
 from tqdm import tqdm
@@ -386,6 +386,12 @@ def compute_weights(
         The weight for a cell with distance d decays as exp(-d^2/D) where D is the distance
         to the `n_neighbors`/`neighborhood_factor`-th neighbor.
     """
+    if not weighted_graph:
+        # Unweighted: weight 1 on every stored nonzero off-diagonal neighbour, straight from the
+        # CSR structure (same result as the pydata sparse.COO path below).
+        adata.obsp["weights"] = _unweighted_weights(adata.obsp["distances"])
+        return
+
     # Load distance matrix and remove diagonal entries
     distances = sparse.COO.from_scipy_sparse(adata.obsp["distances"])
     i, j = distances.coords
@@ -467,6 +473,28 @@ def get_non_redundant_weights(adata: AnnData):
         return w_nr
     _NON_REDUNDANT_CACHE[key] = (ref, fp, w_nr)
     return w_nr
+
+
+def _unweighted_weights(distances):
+    """Unweighted graph from the distances CSR: weight 1 on every stored off-diagonal neighbour.
+
+    Reproduces the previous pydata ``sparse.COO`` path exactly, including its quirk that
+    explicit zero distances are dropped (neighbours at identical coordinates get no edge) and its
+    output type (``csr_array`` with int64 indices).
+    """
+    d = csr_matrix(distances, copy=True)
+    d.sum_duplicates()
+    rows = np.repeat(np.arange(d.shape[0], dtype=np.int64), np.diff(d.indptr))
+    keep = (rows != d.indices) & (d.data != 0)
+    indptr = np.concatenate(([0], np.cumsum(np.bincount(rows[keep], minlength=d.shape[0]))))
+    return csr_array(
+        (
+            np.ones(int(keep.sum()), dtype=d.data.dtype),
+            d.indices[keep].astype(np.int64),
+            indptr.astype(np.int64),
+        ),
+        shape=d.shape,
+    )
 
 
 def make_weights_non_redundant(weights):
