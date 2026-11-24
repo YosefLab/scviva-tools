@@ -9,6 +9,14 @@ import torch
 from scipy.stats import norm
 from statsmodels.stats.multitest import multipletests
 
+FIX_GP_PARAMETRIC_MESSAGE = (
+    "fix_gp=True tests the null in which cell-type labels are shuffled across cells (expression "
+    "fixed). The parametric test assumes a zero mean and a per-pair variance that do not hold "
+    "under that null, so its Z-scores and p-values are not valid (on synthetic data its "
+    'false-positive rate at alpha 0.05 reached 0.3). Use test="non-parametric", or test="both" '
+    'and select significance with test="non-parametric".'
+)
+
 
 def check_analytic_null_option(check_analytic_null: bool, test: str | None) -> None:
     """Validate ``check_analytic_null`` against the tests that are run.

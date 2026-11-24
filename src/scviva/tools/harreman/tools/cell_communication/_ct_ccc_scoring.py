@@ -18,6 +18,7 @@ from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
+    FIX_GP_PARAMETRIC_MESSAGE,
     _ct_pair_slices,
     _ct_tested_masks,
     _first_index_by_key,
@@ -136,6 +137,16 @@ def compute_ct_cell_communication(
         raise ValueError('The "mean" variable should be one of ["algebraic", "geometric"].')
 
     check_analytic_null_option(check_analytic_null, test)
+    if fix_gp and test == "parametric":
+        raise ValueError(FIX_GP_PARAMETRIC_MESSAGE)
+    if fix_gp and test == "both":
+        warnings.warn(
+            FIX_GP_PARAMETRIC_MESSAGE
+            + " The parametric statistics (Z, Z_pval, Z_FDR) are still computed but should not be"
+            " used.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     if "cell_type_key" in adata.uns and cell_type_key is None:
         cell_type_key = adata.uns["cell_type_key"]
@@ -148,6 +159,7 @@ def compute_ct_cell_communication(
     adata.uns["cell_type_key"] = cell_type_key
     adata.uns["center_counts_for_np_test"] = center_counts_for_np_test
     adata.uns["mean"] = mean
+    adata.uns["fix_gp"] = bool(fix_gp)
 
     run_ct_cell_communication_analysis(
         adata,

@@ -17,6 +17,7 @@ from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs
 from ._stats import (
+    FIX_GP_PARAMETRIC_MESSAGE,
     _first_index_by_key,
     _gene_index_lookup,
     _pair_key,
@@ -573,6 +574,9 @@ def select_significant_interactions(
     """
     ccc_key = "ct_ccc_results" if ct_aware else "ccc_results"
     sig_key = "FDR" if use_FDR else "pval"
+
+    if ct_aware and test == "parametric" and adata.uns.get("fix_gp", False):
+        raise ValueError(FIX_GP_PARAMETRIC_MESSAGE)
 
     if test == "parametric":
         FDR_values_gp = adata.uns[ccc_key]["cell_com_df_gp"][f"Z_{sig_key}"].values
