@@ -15,7 +15,7 @@ from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_
 from scviva.tools.harreman.tools.knn import make_weights_non_redundant
 from scviva.utils import resolve_device, stats_dtype
 
-from .local_autocorrelation import center_counts_torch
+from .local_autocorrelation import _spmm, center_counts_torch
 
 
 def calculate_module_scores(
@@ -66,6 +66,9 @@ def calculate_module_scores(
     if verbose:
         print(f"Computing scores for {len(modules_to_compute)} modules...")
 
+    # Graph operators are the same for every module: build them once
+    smoothing = _smoothing_operators(adata, device)
+
     module_scores = {}
     gene_loadings = pd.DataFrame(index=adata.var_names)
     gene_modules = {}
@@ -79,6 +82,7 @@ def calculate_module_scores(
             model,
             umi_counts,
             device,
+            smoothing=smoothing,
         )
 
         module_name = f"Module {module}" if "Module" not in module else module
@@ -102,7 +106,25 @@ def calculate_module_scores(
     return
 
 
-def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9):
+def _smoothing_operators(adata, device):
+    """(W + W^T) as CSR and the per-cell weight sums used to smooth module counts."""
+    dtype = stats_dtype(device)
+    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
+    weights = torch.sparse_coo_tensor(
+        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
+        torch.tensor(weights.data, dtype=dtype, device=device),
+        torch.Size(weights.shape),
+        device=device,
+    )
+    w_sym = (weights + weights.transpose(0, 1)).coalesce().to_sparse_csr()
+    weights_sum = (
+        torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
+    )  # shape (cells,)
+    weights_sum[weights_sum == 0] = 1.0
+    return w_sym, weights_sum
+
+
+def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9, smoothing=None):
     """counts_sub: row-subset of counts matrix with genes in the module.
 
     ``adata`` must be the *full* (unsliced) object, not a gene-subset view:
@@ -112,13 +134,9 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9)
     """
     dtype = stats_dtype(device)
 
-    # Get the weights matrix
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=dtype, device=device),
-        torch.Size(weights.shape),
-        device=device,
+    # Graph operators (pass ``smoothing`` from :func:`_smoothing_operators` to reuse them)
+    w_sym, weights_sum = (
+        smoothing if smoothing is not None else _smoothing_operators(adata, device)
     )
 
     # Get gene expression counts for the module (dense)
@@ -141,12 +159,7 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9)
         counts_sub = center_counts_torch(counts_sub, num_umi, model)
 
     # Smooth the counts using weights
-    w_sym = (weights + weights.transpose(0, 1)).coalesce().to_sparse_csr()
-    out = torch.sparse.mm(w_sym, counts_sub.T)  # (cells x genes)
-    weights_sum = (
-        torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
-    )  # shape (cells,)
-    weights_sum[weights_sum == 0] = 1.0
+    out = _spmm(w_sym, counts_sub.T)  # (cells x genes)
     out = out / weights_sum[:, None]  # normalize
     cc_smooth = _lambda * out.T + (1 - _lambda) * counts_sub  # (genes x cells)
 
