@@ -264,7 +264,12 @@ def run_ct_cell_communication_analysis(
     weights_ct_pairs = create_weights_ct_pairs(
         weights.tocoo(), cell_types, cell_type_pairs, device
     )
-    W_ct = _ct_pair_slices(weights_ct_pairs, len(cell_type_pairs))
+    # Per cell-type pair (t, u): the (n_t x n_u) block of weights between the cells of type t
+    # (rows) and of type u (columns). Scores are computed on these blocks, not on all cells.
+    blocks, type_idx = _ct_pair_blocks(weights, cell_types.values, cell_type_pairs, device)
+    pairs_by_receiver: dict = {}
+    for k, (_, receiver) in enumerate(cell_type_pairs):
+        pairs_by_receiver.setdefault(receiver, []).append(k)
 
     row_degrees = torch.sparse.sum(weights_ct_pairs, dim=2).to_dense()
     col_degrees = torch.sparse.sum(weights_ct_pairs, dim=1).to_dense()
@@ -288,6 +293,7 @@ def run_ct_cell_communication_analysis(
         idx2 = [index_of(g) for g in pair[1]] if isinstance(pair[1], list) else index_of(pair[1])
         gene_pairs_ind.append((idx1, idx2))
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
+    n_gp = len(gene_pairs_ind)
     gene_pair_position = _first_index_by_key(gene_pairs)
 
     # Cell-type pair-specific indices
@@ -367,121 +373,83 @@ def run_ct_cell_communication_analysis(
         )
         Wtot2 = torch.sparse.sum(weights_sq, dim=(1, 2)).to_dense()
 
-        # Load counts
+        # Load counts. Each gene pair reads its two sides (a gene, or a complex averaged over its
+        # genes) from one matrix of distinct sides, standardised once, instead of two stacked
+        # (gene pairs x cells) matrices.
         counts = counts_from_anndata_for_genes(
             adata, genes, layer_key_p_test, dense=True, cells=cells
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = counts.sum(dim=0)
+        sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
+        del counts
+        sides = standardize_ct_counts(adata, sides, model, num_umi, sample_specific, cell_types)
+        sides_by_type = {ct: sides[:, idx] for ct, idx in type_idx.items()}
+        del sides
 
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_ind:
-            if isinstance(idx1, list):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, list):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
-
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
-
-        counts_1 = standardize_ct_counts(
-            adata, counts_1, model, num_umi, sample_specific, cell_types
-        )
-        counts_2 = standardize_ct_counts(
-            adata, counts_2, model, num_umi, sample_specific, cell_types
-        )
-
-        # Compute CCC scores
-        cs_gp = torch.zeros(
-            (len(cell_type_pairs), counts_1.shape[0]),
-            dtype=stats_dtype(counts_1.device),
-            device=counts_1.device,
-        )
-        for ct_pair in range(len(cell_type_pairs)):
-            W = W_ct[ct_pair]
-            WX2t = torch.sparse.mm(W, counts_2.T)
-            cs_gp[ct_pair] = (counts_1.T * WX2t).sum(0)
-        adata.uns["ct_ccc_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
-
-        cs_m = compute_metabolite_cs_ct(
-            cs_gp,
-            cell_type_key,
-            gene_pair_dict,
-            gene_pairs_per_ct_pair_ind,
-            ct_specific_gene_pairs,
-            interacting_cell_scores=False,
-        )
-        adata.uns["ct_ccc_results"]["p"]["m"]["cs"] = cs_m.detach().cpu().numpy()
-
+        cs_gp = torch.zeros((len(cell_type_pairs), n_gp), dtype=stats_dtype(device), device=device)
         EG2_gp = torch.zeros_like(cs_gp) if fix_ct or fix_gp else Wtot2
         EG2_m = None
         EG_gp, EG_m = None, None
         D_gp, D_m = None, None
         if fix_ct:
-            # Null: gene a fixed in the sender type t, gene b permuted within the receiver type u.
-            # With c_j = sum_i w_ij x_{a,i} (cross terms between sender cells that share a receiver
-            # included), the score is sum_j c_j x_{b,j}. A metabolite score sums gene-pair scores
-            # whose b genes are permuted together. Exact moments of a permutation without
-            # replacement over the n_u receiver cells:
-            #   mean = mean_u(b_p) * sum_j c_p,j
-            #   cov  = s_u(b_p, b_q) * sum_j (c_p,j - cbar_p)(c_q,j - cbar_q),
-            # with s_u the sample covariance (divisor n_u - 1). The standardised b values are not
-            # mean 0 / variance 1 within u in general (bernoulli, danb, the umi regression of the
-            # normal model), so neither is assumed. The observed numerator score - mean is computed
-            # as sum_j (c_j - cbar)(b_j - mean_u(b)) rather than as a difference: when b is nearly
-            # constant in u (e.g. bernoulli genes absent from u), score and mean nearly cancel.
-            receiver_labels = np.asarray(cell_types.values).astype(str)
             EG_gp = torch.zeros_like(cs_gp)
             D_gp = torch.zeros_like(cs_gp)
             EG2_m = torch.zeros(
                 (len(cell_type_pairs), len(gene_pair_dict)),
-                dtype=stats_dtype(counts_1.device),
-                device=counts_1.device,
+                dtype=stats_dtype(device),
+                device=device,
             )
-            for receiver in dict.fromkeys(str(ct[1]) for ct in cell_type_pairs):
-                u_idx = torch.as_tensor(
-                    np.flatnonzero(receiver_labels == receiver),
-                    dtype=torch.long,
-                    device=counts_1.device,
-                )
-                y_u = counts_2[:, u_idx].to(EG2_m.dtype)
-                y_mean = y_u.mean(dim=1)
+        for receiver, ks in pairs_by_receiver.items():
+            x2_u = sides_by_type[receiver][side2]  # gene pairs x receiver cells
+            if fix_ct:
+                # Null: gene a fixed in the sender type t, gene b permuted within the receiver
+                # type u. With c_j = sum_i w_ij x_{a,i} (cross terms between sender cells that
+                # share a receiver included), the score is sum_j c_j x_{b,j}. A metabolite score
+                # sums gene-pair scores whose b genes are permuted together. Exact moments of a
+                # permutation without replacement over the n_u receiver cells:
+                #   mean = mean_u(b_p) * sum_j c_p,j
+                #   cov  = s_u(b_p, b_q) * sum_j (c_p,j - cbar_p)(c_q,j - cbar_q),
+                # with s_u the sample covariance (divisor n_u - 1). The standardised b values are
+                # not mean 0 / variance 1 within u in general (bernoulli, danb, the umi
+                # regression of the normal model), so neither is assumed. The observed numerator
+                # score - mean is computed as sum_j (c_j - cbar)(b_j - mean_u(b)) rather than as a
+                # difference: when b is nearly constant in u (e.g. bernoulli genes absent from u),
+                # score and mean nearly cancel.
+                y_mean = x2_u.mean(dim=1)
                 # y_cov @ y_cov.T = sum_k (y_p,k - mean)(y_q,k - mean) / (n_u - 1)
-                scale = np.sqrt(max(len(u_idx) - 1, 1))
-                y_cov = (y_u - y_mean[:, None]) / scale
+                scale = np.sqrt(max(x2_u.shape[1] - 1, 1))
+                y_cov = (x2_u - y_mean[:, None]) / scale
                 y_var = (y_cov**2).sum(dim=1)
-                del y_u
-                corr_cache = {}
-                for ct_pair in range(len(cell_type_pairs)):
-                    if str(cell_type_pairs[ct_pair][1]) != receiver:
-                        continue
-                    C_u = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)[u_idx]
-                    EG_gp[ct_pair] = y_mean * C_u.sum(0)
-                    C_u = C_u - C_u.mean(dim=0, keepdim=True)
-                    EG2_gp[ct_pair] = y_var * (C_u**2).sum(0)
-                    D_gp[ct_pair] = (C_u * y_cov.T).sum(0) * scale
-                    tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[ct_pair]), [])
-                    EG2_m[ct_pair] = _metabolite_conditional_eg2(
-                        C_u, y_cov, gene_pair_dict, tested, corr_cache
+                corr_cache: dict = {}
+            elif fix_gp:
+                x2_u_sq = x2_u**2
+            for k in ks:
+                W = blocks[k]
+                x1_t = sides_by_type[cell_type_pairs[k][0]][side1]  # gene pairs x sender cells
+                cs_gp[k] = (x1_t.T * torch.sparse.mm(W, x2_u.T)).sum(0)
+                if fix_ct:
+                    C = torch.sparse.mm(W.t().coalesce(), x1_t.T)  # receiver cells x gene pairs
+                    EG_gp[k] = y_mean * C.sum(0)
+                    C = C - C.mean(dim=0, keepdim=True)
+                    EG2_gp[k] = y_var * (C**2).sum(0)
+                    D_gp[k] = (C * y_cov.T).sum(0) * scale
+                    tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[k]), [])
+                    EG2_m[k] = _metabolite_conditional_eg2(
+                        C, y_cov, gene_pair_dict, tested, corr_cache
                     )
-                del y_cov, corr_cache
-            # masks untested gene pairs of EG_gp and D_gp in place, as for cs_gp above
+                    del C
+                elif fix_gp:
+                    W_sq = torch.sparse_coo_tensor(
+                        W.indices(), W.values() ** 2, W.shape, device=W.device
+                    )
+                    EG2_gp[k] = ((x1_t**2).T * torch.sparse.mm(W_sq, x2_u_sq.T)).sum(0)
+                del x1_t
+            del x2_u
+            if fix_ct:
+                del y_mean, y_cov, y_var, scale, corr_cache
+        if fix_ct:
+            # masks untested gene pairs of EG_gp and D_gp in place, as for cs_gp below
             EG_m, D_m = (
                 compute_metabolite_cs_ct(
                     x,
@@ -493,67 +461,55 @@ def run_ct_cell_communication_analysis(
                 )
                 for x in (EG_gp, D_gp)
             )
-        elif fix_gp:
-            X1_sq = counts_1**2
-            X2_sq = counts_2**2
-            for ct_pair in range(len(cell_type_pairs)):
-                W = W_ct[ct_pair]
-                W_sq_data = W.values() ** 2
-                W_sq = torch.sparse_coo_tensor(W.indices(), W_sq_data, W.shape, device=W.device)
-                EG2_gp[ct_pair] = (X1_sq.T * torch.sparse.mm(W_sq, X2_sq.T)).sum(0)
-        else:
-            # Null: cells permuted jointly within each cell type (both genes). The gene-pair second
-            # moment is sum_ij w_ij^2 (Wtot2); gene pairs of a metabolite covary through the
-            # within-type correlations of their a genes (sender type) and b genes (receiver type):
-            # Cov(S_p, S_q) ~ Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q). Within one cell type
-            # (t = u) the reversed edges add
+        if not fix_ct and not fix_gp:
+            # Null: cells permuted jointly within each cell type (both genes). The gene-pair
+            # second moment is sum_ij w_ij^2 (Wtot2); gene pairs of a metabolite covary through
+            # the within-type correlations of their a genes (sender type) and b genes (receiver
+            # type): Cov(S_p, S_q) ~ Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q). Within one
+            # cell type (t = u) the reversed edges add
             # sum_ij w_ij w_ji * corr_t(a_p, b_q) * corr_t(b_p, a_q),
             # which is what makes (L, R) and (R, L) in the same metabolite identical scores.
-            labels = np.asarray(cell_types.values).astype(str)
-
-            def cells_of(ct):
-                return torch.as_tensor(
-                    np.flatnonzero(labels == ct), dtype=torch.long, device=counts_1.device
-                )
-
             corr_a = {
-                ct: _metabolite_corr_blocks(counts_1[:, cells_of(ct)], gene_pair_dict)
-                for ct in dict.fromkeys(str(c[0]) for c in cell_type_pairs)
+                ct: _metabolite_corr_blocks(sides_by_type[ct][side1], gene_pair_dict)
+                for ct in dict.fromkeys(c[0] for c in cell_type_pairs)
             }
             corr_b = {
-                ct: _metabolite_corr_blocks(counts_2[:, cells_of(ct)], gene_pair_dict)
-                for ct in dict.fromkeys(str(c[1]) for c in cell_type_pairs)
+                ct: _metabolite_corr_blocks(sides_by_type[ct][side2], gene_pair_dict)
+                for ct in dict.fromkeys(c[1] for c in cell_type_pairs)
             }
             corr_ab = {
                 ct: _metabolite_corr_blocks(
-                    counts_1[:, cells_of(ct)], gene_pair_dict, counts_2[:, cells_of(ct)]
+                    sides_by_type[ct][side1], gene_pair_dict, sides_by_type[ct][side2]
                 )
-                for ct in dict.fromkeys(
-                    str(c[0]) for c in cell_type_pairs if str(c[0]) == str(c[1])
-                )
+                for ct in dict.fromkeys(c[0] for c in cell_type_pairs if c[0] == c[1])
             }
             EG2_m = torch.zeros(
                 (len(cell_type_pairs), len(gene_pair_dict)),
-                dtype=stats_dtype(counts_1.device),
-                device=counts_1.device,
+                dtype=stats_dtype(device),
+                device=device,
             )
-            for ct_pair, (t, u) in enumerate(cell_type_pairs):
-                tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[ct_pair]), [])
-                EG2_m[ct_pair] = Wtot2[ct_pair] * _metabolite_joint_corr_sum(
-                    corr_a[str(t)], corr_b[str(u)], gene_pair_dict, tested, counts_1.shape[0]
+            for k, (t, u) in enumerate(cell_type_pairs):
+                tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[k]), [])
+                EG2_m[k] = Wtot2[k] * _metabolite_joint_corr_sum(
+                    corr_a[t], corr_b[u], gene_pair_dict, tested, n_gp
                 )
-                if str(t) == str(u):
-                    EG2_m[ct_pair] += _reverse_edge_weight(W_ct[ct_pair]) * (
-                        _metabolite_joint_corr_sum(
-                            corr_ab[str(t)],
-                            corr_ab[str(t)],
-                            gene_pair_dict,
-                            tested,
-                            counts_1.shape[0],
-                            transpose_b=True,
-                        )
+                if t == u:
+                    EG2_m[k] += _reverse_edge_weight(blocks[k]) * _metabolite_joint_corr_sum(
+                        corr_ab[t], corr_ab[t], gene_pair_dict, tested, n_gp, transpose_b=True
                     )
             del corr_a, corr_b, corr_ab
+        del sides_by_type
+        adata.uns["ct_ccc_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
+
+        cs_m = compute_metabolite_cs_ct(
+            cs_gp,
+            cell_type_key,
+            gene_pair_dict,
+            gene_pairs_per_ct_pair_ind,
+            ct_specific_gene_pairs,
+            interacting_cell_scores=False,
+        )
+        adata.uns["ct_ccc_results"]["p"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         # with fix_ct, the centred numerators computed above (score - mean, without cancellation)
         Z_gp, Z_m = compute_ct_p_results(
@@ -590,46 +546,33 @@ def run_ct_cell_communication_analysis(
 
         adata.uns["ct_ccc_results"]["np"] = {"gp": {}, "m": {}}
 
-        # Load counts
+        # Load counts (distinct gene-pair sides, as in the parametric test)
         counts = counts_from_anndata_for_genes(
             adata, genes, layer_key_np_test, dense=True, cells=cells
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
-
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_ind:
-            if isinstance(idx1, list):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, list):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
-
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
-
+        sides_np, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
         if center_counts_for_np_test:
             num_umi = counts.sum(dim=0)
-            counts_1 = standardize_ct_counts(
-                adata, counts_1, model, num_umi, sample_specific, cell_types
+            sides_np = standardize_ct_counts(
+                adata, sides_np, model, num_umi, sample_specific, cell_types
             )
-            counts_2 = standardize_ct_counts(
-                adata, counts_2, model, num_umi, sample_specific, cell_types
+        del counts
+
+        def block_scores(sender_sides, receiver_sides, blocks_now):
+            """Scores of every gene pair in every cell-type pair from per-type side matrices."""
+            out = torch.zeros(
+                (len(cell_type_pairs), n_gp), dtype=stats_dtype(device), device=device
             )
+            for receiver, ks in pairs_by_receiver.items():
+                x2_u = receiver_sides(receiver)[side2]
+                for k in ks:
+                    x1_t = sender_sides(cell_type_pairs[k][0])[side1]
+                    out[k] = (x1_t.T * torch.sparse.mm(blocks_now[k], x2_u.T)).sum(0)
+            return out
+
+        def unpermuted(ct):
+            return sides_np[:, type_idx[ct]]
 
         if center_counts_for_np_test and test == "both":
             adata.uns["ct_ccc_results"]["np"]["gp"]["cs"] = np.array(
@@ -639,15 +582,7 @@ def run_ct_cell_communication_analysis(
                 adata.uns["ct_ccc_results"]["p"]["m"]["cs"]
             )
         else:
-            cs_gp = torch.zeros(
-                (len(cell_type_pairs), counts_1.shape[0]),
-                dtype=stats_dtype(counts_1.device),
-                device=counts_1.device,
-            )
-            for ct_pair in range(len(cell_type_pairs)):
-                W = W_ct[ct_pair]
-                WX2t = torch.sparse.mm(W, counts_2.T)
-                cs_gp[ct_pair] = (counts_1.T * WX2t).sum(0)
+            cs_gp = block_scores(unpermuted, unpermuted, blocks)
             adata.uns["ct_ccc_results"]["np"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
             cs_m = compute_metabolite_cs_ct(
                 cs_gp,
@@ -660,7 +595,7 @@ def run_ct_cell_communication_analysis(
             adata.uns["ct_ccc_results"]["np"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         perm_cs_gp = torch.zeros(
-            (len(cell_type_pairs), counts_1.shape[0], M), dtype=stats_dtype(device), device=device
+            (len(cell_type_pairs), n_gp, M), dtype=stats_dtype(device), device=device
         )
         perm_cs_m = torch.zeros(
             (len(cell_type_pairs), len(gene_pair_dict), M),
@@ -674,22 +609,23 @@ def run_ct_cell_communication_analysis(
             m_zs_perm_array = torch.zeros_like(perm_cs_m)
             m_pvals_perm_array = torch.zeros_like(perm_cs_m)
 
-        if fix_gp:
-            c1_perm = counts_1
-            c2_perm = counts_2
-
+        labels_np = np.asarray(cell_types.values)
         torch.manual_seed(seed)
         for i in tqdm(range(M), desc="Permutation test"):
             if fix_gp:
+                # cell-type labels shuffled across cells; expression fixed
                 indices = torch.randperm(len(cell_types)).numpy()
-                shuffled_cell_types = cell_types.iloc[indices].reset_index(drop=True)
-                weights_ct_pairs = create_weights_ct_pairs(
-                    weights.tocoo(), shuffled_cell_types, cell_type_pairs, device
+                blocks_i, type_idx_i = _ct_pair_blocks(
+                    weights, labels_np[indices], cell_type_pairs, device
                 )
-                W_ct = _ct_pair_slices(weights_ct_pairs, len(cell_type_pairs))
+
+                def shuffled(ct, type_idx_i=type_idx_i):
+                    return sides_np[:, type_idx_i[ct]]
+
+                cs_gp = block_scores(shuffled, shuffled, blocks_i)
             else:
                 cell_type_labels = torch.tensor(
-                    cell_types.astype("category").cat.codes.values, device=counts_1.device
+                    cell_types.astype("category").cat.codes.values, device=device
                 )
                 idx = torch.empty_like(cell_type_labels, dtype=torch.int64)
 
@@ -698,19 +634,12 @@ def run_ct_cell_communication_analysis(
                     ct_indices = torch.nonzero(ct_mask, as_tuple=True)[0]
                     permuted_indices = ct_indices[torch.randperm(len(ct_indices))]
                     idx[ct_indices] = permuted_indices
+                idx = idx.long()
 
-                c1_perm = counts_1 if fix_ct else counts_1[:, idx.long()]
-                c2_perm = counts_2[:, idx.long()]
+                def permuted(ct, idx=idx):
+                    return sides_np[:, idx[type_idx[ct]]]
 
-            cs_gp = torch.zeros(
-                (len(cell_type_pairs), c1_perm.shape[0]),
-                dtype=stats_dtype(c1_perm.device),
-                device=c1_perm.device,
-            )
-            for ct_pair in range(len(cell_type_pairs)):
-                W = W_ct[ct_pair]
-                WX2t = torch.sparse.mm(W, c2_perm.T)
-                cs_gp[ct_pair] = (c1_perm.T * WX2t).sum(0)
+                cs_gp = block_scores(unpermuted if fix_ct else permuted, permuted, blocks)
             perm_cs_gp[:, :, i] = cs_gp
 
             cs_m = compute_metabolite_cs_ct(
@@ -781,6 +710,79 @@ def run_ct_cell_communication_analysis(
         print("Non-parametric test finished.")
 
     return
+
+
+def _gene_pair_sides(
+    counts: torch.Tensor, gene_pairs_ind: list, mean: str
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Distinct gene-pair sides as rows: a gene's counts, or a complex's mean over its genes.
+
+    Returns (sides x cells, side index of each pair's first side, of its second side). Rows match
+    what the per-pair construction gave for each side, so per-row standardisation is unchanged.
+    """
+    position: dict = {}
+    rows = []
+
+    def side(idx):
+        key = ("complex", tuple(idx)) if isinstance(idx, list) else idx
+        if key not in position:
+            position[key] = len(rows)
+            if isinstance(idx, list):
+                rows.append(
+                    counts[idx, :].mean(dim=0)
+                    if mean == "algebraic"
+                    else torch.exp(torch.log(counts[idx, :] + 1e-8).mean(dim=0))
+                )
+            else:
+                rows.append(counts[idx, :])
+        return position[key]
+
+    side1 = [side(i1) for i1, _ in gene_pairs_ind]
+    side2 = [side(i2) for _, i2 in gene_pairs_ind]
+    return (
+        torch.stack(rows),
+        torch.tensor(side1, dtype=torch.long, device=counts.device),
+        torch.tensor(side2, dtype=torch.long, device=counts.device),
+    )
+
+
+def _ct_pair_blocks(
+    weights, labels, cell_type_pairs: list, device: torch.device | str
+) -> tuple[list[torch.Tensor], dict]:
+    """Weight blocks per cell-type pair and the cells of each type.
+
+    For pair (t, u), a sparse (n_t x n_u) tensor of the weights from cells of type t (rows) to
+    cells of type u (columns), both in the order of ``type_idx[t]`` / ``type_idx[u]``.
+    """
+    weights = weights.tocoo()
+    labels = np.asarray(labels).astype(str)
+    types = list(dict.fromkeys(str(ct) for pair in cell_type_pairs for ct in pair))
+    codes = pd.Categorical(labels, categories=types).codes.astype(np.int64)
+    local = np.zeros(len(labels), dtype=np.int64)
+    type_idx = {}
+    for k, ct in enumerate(types):
+        idx = np.flatnonzero(codes == k)
+        local[idx] = np.arange(len(idx))
+        type_idx[ct] = torch.as_tensor(idx, dtype=torch.long, device=device)
+    rows, cols = weights.row.astype(np.int64), weights.col.astype(np.int64)
+    rc, cc = codes[rows], codes[cols]
+    keep = (rc >= 0) & (cc >= 0)
+    pair_code = np.where(keep, rc * len(types) + cc, -1)
+    order = np.argsort(pair_code, kind="stable")
+    sorted_codes = pair_code[order]
+    blocks = []
+    for t, u in cell_type_pairs:
+        code = types.index(str(t)) * len(types) + types.index(str(u))
+        lo, hi = np.searchsorted(sorted_codes, [code, code + 1])
+        e = order[lo:hi]
+        indices = torch.as_tensor(
+            np.vstack((local[rows[e]], local[cols[e]])), dtype=torch.long, device=device
+        )
+        values = torch.as_tensor(weights.data[e], dtype=stats_dtype(device), device=device)
+        shape = (len(type_idx[str(t)]), len(type_idx[str(u)]))
+        blocks.append(torch.sparse_coo_tensor(indices, values, shape, device=device).coalesce())
+    type_idx = {ct: type_idx[str(ct)] for pair in cell_type_pairs for ct in pair}
+    return blocks, type_idx
 
 
 def standardize_ct_counts(
