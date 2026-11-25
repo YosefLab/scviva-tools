@@ -402,7 +402,11 @@ def run_ct_cell_communication_analysis(
         )
 
         # Compute CCC scores
-        cs_gp = torch.zeros((len(cell_type_pairs), counts_1.shape[0]), device=counts_1.device)
+        cs_gp = torch.zeros(
+            (len(cell_type_pairs), counts_1.shape[0]),
+            dtype=stats_dtype(counts_1.device),
+            device=counts_1.device,
+        )
         for ct_pair in range(len(cell_type_pairs)):
             W = W_ct[ct_pair]
             WX2t = torch.sparse.mm(W, counts_2.T)
@@ -603,7 +607,11 @@ def run_ct_cell_communication_analysis(
                 adata.uns["ct_ccc_results"]["p"]["m"]["cs"]
             )
         else:
-            cs_gp = torch.zeros((len(cell_type_pairs), counts_1.shape[0]), device=counts_1.device)
+            cs_gp = torch.zeros(
+                (len(cell_type_pairs), counts_1.shape[0]),
+                dtype=stats_dtype(counts_1.device),
+                device=counts_1.device,
+            )
             for ct_pair in range(len(cell_type_pairs)):
                 W = W_ct[ct_pair]
                 WX2t = torch.sparse.mm(W, counts_2.T)
@@ -662,7 +670,11 @@ def run_ct_cell_communication_analysis(
                 c1_perm = counts_1 if fix_ct else counts_1[:, idx.long()]
                 c2_perm = counts_2[:, idx.long()]
 
-            cs_gp = torch.zeros((len(cell_type_pairs), c1_perm.shape[0]), device=c1_perm.device)
+            cs_gp = torch.zeros(
+                (len(cell_type_pairs), c1_perm.shape[0]),
+                dtype=stats_dtype(c1_perm.device),
+                device=c1_perm.device,
+            )
             for ct_pair in range(len(cell_type_pairs)):
                 W = W_ct[ct_pair]
                 WX2t = torch.sparse.mm(W, c2_perm.T)
@@ -1110,7 +1122,9 @@ def compute_ct_interacting_cell_scores(
         )
 
         cs_gp = torch.zeros(
-            (len(cell_type_pairs), counts_1.shape[1], counts_1.shape[0]), device=counts_1.device
+            (len(cell_type_pairs), counts_1.shape[1], counts_1.shape[0]),
+            dtype=stats_dtype(counts_1.device),
+            device=counts_1.device,
         )
         for ct_pair in range(len(cell_type_pairs)):
             W = W_ct[ct_pair]
@@ -1228,6 +1242,7 @@ def compute_ct_interacting_cell_scores(
         else:
             cs_gp = torch.zeros(
                 (len(cell_type_pairs), counts_1.shape[1], counts_1.shape[0]),
+                dtype=stats_dtype(counts_1.device),
                 device=counts_1.device,
             )
             for ct_pair in range(len(cell_type_pairs)):
