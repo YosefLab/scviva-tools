@@ -219,7 +219,7 @@ def compute_neighbors(
     n_cells = adata.n_obs
 
     if sample_key is not None:
-        distances = lil_matrix((n_cells, n_cells))
+        rows_parts, cols_parts, data_parts = [], [], []
         if verbose:
             print(f"Restricting graph within samples using '{sample_key}'...")
         adata.uns["sample_key"] = sample_key
@@ -263,7 +263,24 @@ def compute_neighbors(
                         "Either n_neighbors or neighborhood_radius must be specified."
                     )
             dist = dist.tocoo()
-            distances[sample_indices[dist.row], sample_indices[dist.col]] = dist.data
+            rows_parts.append(sample_indices[dist.row])
+            cols_parts.append(sample_indices[dist.col])
+            data_parts.append(dist.data)
+        # Assemble the block-diagonal graph from the per-sample triplets in one pass (a
+        # lil_matrix fancy assignment costs a Python-level insert per edge). Zeros are dropped,
+        # as the lil_matrix assembly did.
+        distances = csr_matrix(
+            (
+                np.concatenate(data_parts) if data_parts else np.zeros(0),
+                (
+                    np.concatenate(rows_parts) if rows_parts else np.zeros(0, dtype=np.int64),
+                    np.concatenate(cols_parts) if cols_parts else np.zeros(0, dtype=np.int64),
+                ),
+            ),
+            shape=(n_cells, n_cells),
+        )
+        distances.sum_duplicates()
+        distances.eliminate_zeros()
     else:
         dist = None
         if use_gpu is not False:
