@@ -263,12 +263,13 @@ def compute_neighbors(
                         "Either n_neighbors or neighborhood_radius must be specified."
                     )
             dist = dist.tocoo()
-            rows_parts.append(sample_indices[dist.row])
-            cols_parts.append(sample_indices[dist.col])
-            data_parts.append(dist.data)
+            off_diag = dist.row != dist.col  # self entries (kNN queries return the cell itself)
+            rows_parts.append(sample_indices[dist.row[off_diag]])
+            cols_parts.append(sample_indices[dist.col[off_diag]])
+            data_parts.append(dist.data[off_diag])
         # Assemble the block-diagonal graph from the per-sample triplets in one pass (a
-        # lil_matrix fancy assignment costs a Python-level insert per edge). Zeros are dropped,
-        # as the lil_matrix assembly did.
+        # lil_matrix fancy assignment costs a Python-level insert per edge). Explicit zero
+        # distances are kept: they are neighbours at identical coordinates.
         distances = csr_matrix(
             (
                 np.concatenate(data_parts) if data_parts else np.zeros(0),
@@ -280,7 +281,6 @@ def compute_neighbors(
             shape=(n_cells, n_cells),
         )
         distances.sum_duplicates()
-        distances.eliminate_zeros()
     else:
         dist = None
         if use_gpu is not False:
@@ -417,14 +417,18 @@ def compute_weights(
         to the `n_neighbors`/`neighborhood_factor`-th neighbor.
     """
     if not weighted_graph:
-        # Unweighted: weight 1 on every stored nonzero off-diagonal neighbour, straight from the
-        # CSR structure (same result as the pydata sparse.COO path below).
+        # Unweighted: weight 1 on every stored off-diagonal neighbour (zero distances included),
+        # straight from the CSR structure.
         adata.obsp["weights"] = _unweighted_weights(adata.obsp["distances"])
         return
 
-    # Load distance matrix and remove diagonal entries
-    distances = sparse.COO.from_scipy_sparse(adata.obsp["distances"])
-    i, j = distances.coords
+    # Load distance matrix (explicit zero distances = neighbours at identical coordinates are
+    # kept, as in Hotspot) and remove diagonal entries
+    d = csr_matrix(adata.obsp["distances"], copy=True)
+    d.sum_duplicates()
+    d = d.tocoo()
+    i, j = d.row.astype(np.int64), d.col.astype(np.int64)
+    distances = sparse.COO(coords=[i, j], data=d.data, shape=d.shape)
     non_diag_mask = i != j
     i, j, data = i[non_diag_mask], j[non_diag_mask], distances.data[non_diag_mask]
     distances = sparse.COO(coords=[i, j], data=data, shape=distances.shape)
@@ -448,6 +452,7 @@ def compute_weights(
             continue
         radius_idx = ceil(len(row_data) / neighborhood_factor) - 1
         sigmas[idx] = np.partition(row_data, radius_idx)[radius_idx]
+    sigmas[sigmas == 0] = 1.0  # all reference neighbours at distance 0 (as in Hotspot)
 
     # Build exp(-d^2 / sigma^2) weights
     sigma_lookup = sigmas[i]  # map sigma per row
@@ -508,14 +513,13 @@ def get_non_redundant_weights(adata: AnnData):
 def _unweighted_weights(distances):
     """Unweighted graph from the distances CSR: weight 1 on every stored off-diagonal neighbour.
 
-    Reproduces the previous pydata ``sparse.COO`` path exactly, including its quirk that
-    explicit zero distances are dropped (neighbours at identical coordinates get no edge) and its
-    output type (``csr_array`` with int64 indices).
+    Explicit zero distances (neighbours at identical coordinates) get an edge, as in Hotspot.
+    Returns a ``csr_array`` with int64 indices.
     """
     d = csr_matrix(distances, copy=True)
     d.sum_duplicates()
     rows = np.repeat(np.arange(d.shape[0], dtype=np.int64), np.diff(d.indptr))
-    keep = (rows != d.indices) & (d.data != 0)
+    keep = rows != d.indices
     indptr = np.concatenate(([0], np.cumsum(np.bincount(rows[keep], minlength=d.shape[0]))))
     return csr_array(
         (
