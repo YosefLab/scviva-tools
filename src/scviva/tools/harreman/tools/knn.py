@@ -1,4 +1,3 @@
-import itertools
 import logging
 import time
 import weakref
@@ -431,29 +430,66 @@ def compute_neighbors_from_distances(
     )
 
     n_cells = adata.shape[0]
-    distances = lil_matrix((n_cells, n_cells))
+    distances_raw = csr_matrix(distances_raw)
 
-    # Restrict by sample
+    # Restrict by sample: keep each sample's diagonal block, assembled from COO triplets (a
+    # lil_matrix fancy assignment with np.ix_ densified every block: O(n_sample^2) memory)
     if sample_key is not None:
         if verbose:
             print(f"Restricting graph within samples using '{sample_key}'...")
         adata.uns["sample_key"] = sample_key
+        sample_arr = adata.obs[sample_key].to_numpy()
+        rows_parts, cols_parts, data_parts = [], [], []
         for sample in tqdm(adata.obs[sample_key].unique(), desc="Samples"):
-            idx = np.where(adata.obs[sample_key] == sample)[0]
-            sub_dist = distances_raw[idx, :][:, idx]
-            distances[np.ix_(idx, idx)] = sub_dist
+            idx = np.where(sample_arr == sample)[0]
+            sub = distances_raw[idx, :][:, idx].tocoo()
+            rows_parts.append(idx[sub.row])
+            cols_parts.append(idx[sub.col])
+            data_parts.append(sub.data)
+        distances = csr_matrix(
+            (
+                np.concatenate(data_parts).astype(np.float64),  # lil_matrix default dtype
+                (np.concatenate(rows_parts), np.concatenate(cols_parts)),
+            ),
+            shape=(n_cells, n_cells),
+        )
+        distances.sum_duplicates()
+        distances.eliminate_zeros()  # as the lil_matrix assembly, which stored no zeros
     else:
-        distances = distances_raw.copy().tolil()
+        distances = distances_raw.copy()  # explicit zeros kept, as before
 
     if adata.uns.get("deconv_data", False) and "barcodes" in adata.obs:
         if verbose:
             print("Adding intra-spot connections...")
         spot_diameter = adata.uns["spot_diameter"]
+        rows, cols = [], []
         for _barcode, inds in adata.obs.groupby("barcodes").indices.items():
             if len(inds) <= 1:
                 continue
-            for i, j in itertools.permutations(inds, 2):
-                distances[i, j] = spot_diameter / 2
+            i, j = np.meshgrid(inds, inds, indexing="ij")
+            off = i != j
+            rows.append(i[off])
+            cols.append(j[off])
+        if rows:
+            # intra-spot pairs are set to spot_diameter / 2, overwriting any existing distance;
+            # every other stored entry (explicit zeros included) is kept
+            spot_rows, spot_cols = np.concatenate(rows), np.concatenate(cols)
+            coo = distances.tocoo()
+            spot_keys = spot_rows.astype(np.int64) * n_cells + spot_cols
+            keep = ~np.isin(coo.row.astype(np.int64) * n_cells + coo.col, spot_keys)
+            distances = csr_matrix(
+                (
+                    np.concatenate(
+                        [coo.data[keep], np.full(len(spot_rows), spot_diameter / 2)]
+                    ).astype(distances.dtype),
+                    (
+                        np.concatenate([coo.row[keep], spot_rows]),
+                        np.concatenate([coo.col[keep], spot_cols]),
+                    ),
+                ),
+                shape=(n_cells, n_cells),
+            )
+            distances.sum_duplicates()
 
     adata.obsp["distances"] = distances.tocsr()
 
