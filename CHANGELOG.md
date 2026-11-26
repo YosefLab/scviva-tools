@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` builds the graph faster and takes `n_jobs=` for
+  the neighbor search: the weights and their non-redundant form are built with sparse algebra,
+  the non-redundant form is computed once per graph, and the per-sample graph no longer goes
+  through `lil_matrix`. At 1M cells graph construction takes 11 s instead of 36 s (k=30) and
+  70 s instead of 253 s (k=300); the graph is unchanged.
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, architecture, FAQ),
   Reference (API, models) and Project, with a new citation page, following
