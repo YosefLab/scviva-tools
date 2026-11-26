@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, only the number of genes was compared, so different or reordered genes with the same
   count were silently mismatched. A subset is not accepted, because the CondSCVI decoder
   normalizes expression over all of its genes.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph`: cells at identical coordinates (zero
+  distance) are now neighbors, as in Hotspot. Before, the zero distances were dropped while
+  building the weights (and the per-sample graph), so coincident cells got no edge. Results
+  change only for data with coincident cells: in a 952k-bead Slide-seq colon dataset one such
+  pair moved autocorrelation Z by at most 0.006 for the 40 genes expressed in the two beads and
+  by at most 8e-5 for all other genes; significant genes and modules were unchanged.
 - `ResolVI.setup_anndata(..., prepare_data=True)` now stores each cell's true k nearest spatial
   neighbors in `obsm["index_neighbor"]`, with squared Euclidean distances in
   `obsm["distance_neighbor"]`. Before, the scanpy distance graph was squared with `**`, which on
