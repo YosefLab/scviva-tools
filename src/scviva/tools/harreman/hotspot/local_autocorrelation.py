@@ -203,7 +203,7 @@ def compute_local_autocorrelation(
         x = counts[start : start + block]
         x = torch.tensor(x.toarray() if sp.issparse(x) else x, dtype=dtype, device=device)
         x = standardize_counts(adata, x, model, num_umi, sample_specific)
-        WXt = weights @ x.T
+        WXt = _spmm(weights, x.T)
         G = (x.T * WXt).sum(dim=0)
         G_max = 0.5 * torch.sum((x**2) * D[None, :], dim=1)
         return (x if permutation_test else None), G, G_max
@@ -311,7 +311,7 @@ def compute_gene_autocorrelation_results(
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
             X_perm = counts[:, idx]  # (genes x cells)
-            WXt_perm = torch.sparse.mm(weights, X_perm.T)  # (cells x genes)
+            WXt_perm = _spmm(weights, X_perm.T)  # (cells x genes)
             G_perm = (X_perm.T * WXt_perm).sum(dim=0)  # (genes,)
             perm_array[:, i] = G_perm.half()
 
@@ -336,6 +336,25 @@ def compute_gene_autocorrelation_results(
             return results, ac_zs_perm_array.cpu().numpy(), ac_pvals_perm_array.cpu().numpy()
 
     return results
+
+
+# torch's CPU CSR x dense kernel (MKL) indexes the dense output with 32-bit integers: once the
+# output has more than 2**31 - 1 elements it returns zeros for the rows past that point
+# (contiguous operand) or crashes with SIGSEGV (transposed operand, e.g. ``counts.T``), e.g.
+# 952k cells x 2,256+ genes. Such products are split over output columns.
+_SPMM_MAX_OUTPUT_ELEMS = 2**31 - 1
+
+
+def _spmm(weights, dense):
+    """``torch.sparse.mm(weights, dense)``, split over output columns if it is too large."""
+    n_rows, n_cols = weights.shape[0], dense.shape[1]
+    step = max(1, _SPMM_MAX_OUTPUT_ELEMS // max(n_rows, 1))
+    if n_cols <= step:
+        return torch.sparse.mm(weights, dense)
+    out = torch.empty((n_rows, n_cols), dtype=dense.dtype, device=dense.device)
+    for a in range(0, n_cols, step):
+        out[:, a : a + step] = torch.sparse.mm(weights, dense[:, a : a + step])
+    return out
 
 
 def _to_torch_csr(W, dtype, device):
