@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Hotspot centering (autocorrelation, pairwise correlation, module scores) no longer
+  materializes the count model's unused genes x cells intermediates: up to five fewer full-size
+  copies at the peak (32,701 cells x 6,942 genes: 13.5 -> 8.5 GB), with identical results.
 - {func}`scviva.tl.harreman.hs.calculate_module_scores` builds its graph operators once per call
   instead of once per module, as CSR: about 3x faster (1M cells: 68 s -> 24 s). Scores and
   loadings are unchanged.
