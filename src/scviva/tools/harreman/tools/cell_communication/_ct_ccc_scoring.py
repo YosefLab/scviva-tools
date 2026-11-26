@@ -425,14 +425,24 @@ def run_ct_cell_communication_analysis(
 
         EG2_gp = torch.zeros_like(cs_gp) if fix_ct or fix_gp else Wtot2
         EG2_m = None
+        EG_gp, EG_m = None, None
+        D_gp, D_m = None, None
         if fix_ct:
             # Null: gene a fixed in the sender type t, gene b permuted within the receiver type u.
-            # With c_j = sum_i w_ij x_{a,i}, the score is sum_j c_j x_{b,j} and its variance given
-            # x_a is sum_j c_j^2 = sum_j (sum_i w_ij x_{a,i})^2 (standardised x_b), including the
-            # cross terms between sender cells that share a receiver. A metabolite score sums
-            # gene-pair scores whose b genes are permuted together, so its variance also has the
-            # covariances (c_p . c_q) * corr_u(b_p, b_q) between its gene pairs.
+            # With c_j = sum_i w_ij x_{a,i} (cross terms between sender cells that share a receiver
+            # included), the score is sum_j c_j x_{b,j}. A metabolite score sums gene-pair scores
+            # whose b genes are permuted together. Exact moments of a permutation without
+            # replacement over the n_u receiver cells:
+            #   mean = mean_u(b_p) * sum_j c_p,j
+            #   cov  = s_u(b_p, b_q) * sum_j (c_p,j - cbar_p)(c_q,j - cbar_q),
+            # with s_u the sample covariance (divisor n_u - 1). The standardised b values are not
+            # mean 0 / variance 1 within u in general (bernoulli, danb, the umi regression of the
+            # normal model), so neither is assumed. The observed numerator score - mean is computed
+            # as sum_j (c_j - cbar)(b_j - mean_u(b)) rather than as a difference: when b is nearly
+            # constant in u (e.g. bernoulli genes absent from u), score and mean nearly cancel.
             receiver_labels = np.asarray(cell_types.values).astype(str)
+            EG_gp = torch.zeros_like(cs_gp)
+            D_gp = torch.zeros_like(cs_gp)
             EG2_m = torch.zeros(
                 (len(cell_type_pairs), len(gene_pair_dict)),
                 dtype=stats_dtype(counts_1.device),
@@ -444,24 +454,39 @@ def run_ct_cell_communication_analysis(
                     dtype=torch.long,
                     device=counts_1.device,
                 )
-                yhat_u = counts_2[:, u_idx]
-                norms = torch.sqrt((yhat_u**2).sum(dim=1, keepdim=True))
-                yhat_u = torch.where(
-                    norms > 0,
-                    yhat_u / torch.where(norms > 0, norms, 1.0),
-                    torch.zeros_like(yhat_u),
-                )
+                y_u = counts_2[:, u_idx].to(EG2_m.dtype)
+                y_mean = y_u.mean(dim=1)
+                # y_cov @ y_cov.T = sum_k (y_p,k - mean)(y_q,k - mean) / (n_u - 1)
+                scale = np.sqrt(max(len(u_idx) - 1, 1))
+                y_cov = (y_u - y_mean[:, None]) / scale
+                y_var = (y_cov**2).sum(dim=1)
+                del y_u
                 corr_cache = {}
                 for ct_pair in range(len(cell_type_pairs)):
                     if str(cell_type_pairs[ct_pair][1]) != receiver:
                         continue
-                    C = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)
-                    EG2_gp[ct_pair] = (C**2).sum(0)
+                    C_u = torch.sparse.mm(W_ct[ct_pair].t().coalesce(), counts_1.T)[u_idx]
+                    EG_gp[ct_pair] = y_mean * C_u.sum(0)
+                    C_u = C_u - C_u.mean(dim=0, keepdim=True)
+                    EG2_gp[ct_pair] = y_var * (C_u**2).sum(0)
+                    D_gp[ct_pair] = (C_u * y_cov.T).sum(0) * scale
                     tested = gene_pairs_per_ct_pair_ind.get(tuple(cell_type_pairs[ct_pair]), [])
                     EG2_m[ct_pair] = _metabolite_conditional_eg2(
-                        C[u_idx], yhat_u, gene_pair_dict, tested, corr_cache
+                        C_u, y_cov, gene_pair_dict, tested, corr_cache
                     )
-                del yhat_u, corr_cache
+                del y_cov, corr_cache
+            # masks untested gene pairs of EG_gp and D_gp in place, as for cs_gp above
+            EG_m, D_m = (
+                compute_metabolite_cs_ct(
+                    x,
+                    cell_type_key,
+                    gene_pair_dict,
+                    gene_pairs_per_ct_pair_ind,
+                    ct_specific_gene_pairs,
+                    interacting_cell_scores=False,
+                )
+                for x in (EG_gp, D_gp)
+            )
         elif fix_gp:
             X1_sq = counts_1**2
             X2_sq = counts_2**2
@@ -524,9 +549,10 @@ def run_ct_cell_communication_analysis(
                     )
             del corr_a, corr_b, corr_ab
 
+        # with fix_ct, the centred numerators computed above (score - mean, without cancellation)
         Z_gp, Z_m = compute_ct_p_results(
-            cs_gp,
-            cs_m,
+            D_gp if fix_ct else cs_gp,
+            D_m if fix_ct else cs_m,
             gene_pairs_per_ct_pair_ind,
             ct_specific_gene_pairs,
             EG2_gp,
@@ -701,6 +727,8 @@ def run_ct_cell_communication_analysis(
                     cell_type_key,
                     gene_pair_dict,
                     EG2_m=EG2_m,
+                    EG_gp=EG_gp,
+                    EG_m=EG_m,
                 )
                 gp_zs_perm_array[:, :, i] = Z_gp_perm
                 gp_pvals_perm_array[:, :, i] = torch.tensor(
@@ -1393,12 +1421,12 @@ def _metabolite_conditional_eg2(
 ) -> torch.Tensor:
     """Conditional second moment of each metabolite score for one cell-type pair (fix_ct null).
 
-    ``C_u`` holds c_j = sum_i w_ij x_{a,i} at the receiver cells (cells x gene pairs) and
-    ``yhat_u`` the b-side values at the same cells, scaled to unit norm (gene pairs x cells). For
-    the gene pairs of a metabolite tested in this pair, the score variance is
-    sum_{p,q} (c_p . c_q) corr(b_p, b_q); with a single pair it reduces to the gene-pair second
-    moment. Index tensors and correlation blocks depend only on the receiver type and are cached
-    in ``corr_cache`` (keyed by metabolite).
+    ``C_u`` holds c_j = sum_i w_ij x_{a,i} at the receiver cells, centred over those cells
+    (cells x gene pairs), and ``yhat_u`` the b-side values at the same cells, centred and scaled by
+    1/sqrt(n_u - 1) (gene pairs x cells). For the gene pairs of a metabolite tested in this pair,
+    the permutation variance of the score is sum_{p,q} (c_p . c_q) (yhat_p . yhat_q); with a single
+    pair it reduces to the gene-pair variance. Index tensors and covariance blocks depend only on
+    the receiver type and are cached in ``corr_cache`` (keyed by metabolite).
     """
     device = C_u.device
     tested_mask = torch.zeros(C_u.shape[1], dtype=torch.bool, device=device)
@@ -1437,17 +1465,21 @@ def compute_ct_p_results(
     cell_type_key: str | None,
     gene_pair_dict: dict,
     EG2_m: torch.Tensor | None = None,
+    EG_gp: torch.Tensor | None = None,
+    EG_m: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute cell type-aware parametric Z-scores.
+    """Compute cell type-aware parametric Z-scores, Z = (score - EG) / sqrt(EG2).
 
     ``EG2_m`` overrides the metabolite second moment (by default the sum of the gene-pair ones).
+    ``EG_gp`` and ``EG_m`` are the null means of the scores (zero if not given; given with
+    ``fix_ct``).
     """
     EG2_gp = EG2_gp.unsqueeze(1).expand(-1, C_gp.shape[1]) if len(EG2_gp.shape) == 1 else EG2_gp
 
     stdG = torch.sqrt(EG2_gp)
     stdG[stdG == 0] = 1
 
-    Z_gp = C_gp / stdG
+    Z_gp = C_gp / stdG if EG_gp is None else (C_gp - EG_gp) / stdG
 
     if EG2_m is None:
         EG2_m = compute_metabolite_cs_ct(
@@ -1467,7 +1499,7 @@ def compute_ct_p_results(
     stdG_m = torch.sqrt(EG2_m)
     stdG_m[stdG_m == 0] = 1
 
-    Z_m = C_m / stdG_m
+    Z_m = C_m / stdG_m if EG_m is None else (C_m - EG_m) / stdG_m
 
     return Z_gp, Z_m
 

@@ -3,9 +3,11 @@
 With ``fix_ct``, gene a is held fixed in the sender type t and gene b is permuted within the
 receiver type u (``compute_ct_cell_communication(test="both", center_counts_for_np_test=True)``
 runs exactly that permutation). With c_j = sum_i w_ij x_{a,i}, the score is sum_j c_j x_{b,j}, so
-its variance given x_a is sum_j c_j^2. The data below are chosen so that the earlier diagonal,
+its null mean is mean_u(x_b) * sum_j c_j and its variance var_u(x_b) * sum_j (c_j - cbar)^2 (sample
+variance over the n_u receiver cells). The data below are chosen so that the earlier diagonal,
 column-indexed second moment fails: gene a is spatially autocorrelated (cross terms) or expressed
-only in the sender type (the column formula is then 0).
+only in the sender type (the column formula is then 0). With the bernoulli model the standardised
+values are not mean 0 within a cell type, so the null mean is not 0 either.
 """
 
 import anndata as ad
@@ -24,7 +26,7 @@ M = 400
 CT_PAIRS = [("T", "T"), ("T", "U"), ("U", "T"), ("U", "U")]
 
 
-def _data(seed=0, fix_ct="all"):
+def _data(seed=0, fix_ct="all", model="normal"):
     rng = np.random.default_rng(seed)
     radius = np.sqrt(N_CELLS * 100.0 / np.pi)
     r = radius * np.sqrt(rng.random(N_CELLS))
@@ -97,7 +99,7 @@ def _data(seed=0, fix_ct="all"):
         adata,
         layer_key_p_test="counts",
         layer_key_np_test="counts",
-        model="normal",
+        model=model,
         cell_type_key="lab",
         center_counts_for_np_test=True,
         M=M,
@@ -115,78 +117,101 @@ def adata():
 
 
 @pytest.fixture(scope="module")
+def adata_bernoulli():
+    return _data(model="bernoulli")
+
+
+@pytest.fixture(scope="module")
 def adata_joint():
     """fix_ct=None: both genes' cells permuted jointly within each cell type."""
     return _data(fix_ct=None)
 
 
-def _level(adata, level):
+def _perm_z(adata, level):
+    """Z-scores of the permutation scores under the parametric moments, nonzero scores only."""
     res = adata.uns["ct_ccc_results"]
-    cs = np.asarray(res["p"][level]["cs"], dtype=float)
-    z = np.asarray(res["p"][level]["Z"], dtype=float)
     perm = np.asarray(res["np"][level]["perm_cs"], dtype=float)
     zperm = np.asarray(res["np"]["analytic_null"][f"{level}_zs_perm"], dtype=float)
     keep = np.abs(perm).max(axis=2) > 1e-9  # drop identically-zero scores
-    with np.errstate(divide="ignore", invalid="ignore"):
-        eg2 = (cs / z) ** 2
-    return cs, eg2, perm, zperm, keep
+    return zperm[keep]
 
 
-def test_gene_pair_second_moment_is_full_conditional_variance(adata):
-    """EG2 equals sum_j (sum_i w_ij x_{a,i})^2, with gene a at the sender (row) cell."""
+def _assert_calibrated(zperm, all_ratios=True):
+    """Permutation Z has mean ~0 and variance ~1 per test, and a nominal tail rate overall."""
+    ratio = zperm.var(axis=1, ddof=1)  # var(perm) / EG2
+    bias = np.abs(zperm.mean(axis=1))  # |mean(perm) - EG| / sqrt(EG2)
+    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
+    if all_ratios:
+        assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
+    # M = 400 permutations: the standard error of a mean is 0.05
+    assert bias.max() < 0.25, bias.max()
+    false_pos_rate = (zperm > norm.isf(0.05)).mean()
+    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+
+
+def _standardized(adata, rows, model):
     cells, genes = adata.uns["cells"], adata.uns["genes"]
     counts = torch.tensor(adata[cells, genes].layers["counts"], dtype=torch.float64).T.contiguous()
-    cell_types = adata.obs["lab"].loc[cells]
-    x_a = torch.stack([counts[i] for i, _ in adata.uns["gene_pairs_ind"]])
-    x_a = standardize_ct_counts(adata, x_a, "normal", counts.sum(dim=0), False, cell_types).numpy()
+    x = torch.stack([counts[i] for i in rows])
+    return standardize_ct_counts(
+        adata, x, model, counts.sum(dim=0), False, adata.obs["lab"].loc[cells]
+    ).numpy()
+
+
+@pytest.mark.parametrize(
+    ("fixture", "model"), [("adata", "normal"), ("adata_bernoulli", "bernoulli")]
+)
+def test_gene_pair_z_uses_exact_permutation_moments(fixture, model, request):
+    """Z = (cs - EG) / sqrt(EG2) with the exact permutation moments, gene a at the sender:
+    EG = mean_u(x_b) sum_j c_j, EG2 = var_u(x_b) sum_j (c_j - cbar)^2 (sample variance)."""
+    adata = request.getfixturevalue(fixture)
+    pairs_ind = adata.uns["gene_pairs_ind"]
+    x_a = _standardized(adata, [i for i, _ in pairs_ind], model)
+    x_b = _standardized(adata, [j for _, j in pairs_ind], model)
     weights = adata.obsp["weights"].tocsr()
-    labels = cell_types.to_numpy().astype(str)
-    cs, eg2, *_ = _level(adata, "gp")
+    labels = adata.obs["lab"].loc[adata.uns["cells"]].to_numpy().astype(str)
+    res = adata.uns["ct_ccc_results"]["p"]["gp"]
+    cs, z = np.asarray(res["cs"], dtype=float), np.asarray(res["Z"], dtype=float)
     for k, (t, u) in enumerate(CT_PAIRS):
         w_tu = sp.csr_matrix(
             weights.multiply((labels == t)[:, None]).multiply((labels == u)[None, :])
         )
-        expected = np.asarray(w_tu.T @ x_a.T) ** 2
-        expected = expected.sum(axis=0)
-        ok = expected > 0
-        # cs is stored in float32, so EG2 recovered from (cs / Z)^2 carries ~1e-7 relative error
-        np.testing.assert_allclose(eg2[k, ok], expected[ok], rtol=1e-4)
+        c = np.asarray(w_tu.T @ x_a.T)[labels == u]  # receiver cells x gene pairs
+        y = x_b[:, labels == u]
+        c_c, y_c = c - c.mean(axis=0), y - y.mean(axis=1, keepdims=True)
+        var = y.var(axis=1, ddof=1) * (c_c**2).sum(axis=0)
+        ok = var > 1e-12
+        np.testing.assert_allclose(
+            cs[k], (x_a * (w_tu @ x_b.T).T).sum(axis=1), rtol=1e-9, atol=1e-9
+        )
+        # cs - EG = sum_j (c_j - cbar)(y_j - ybar) = cs - mean_u(y) * sum_j c_j
+        num = (c_c * y_c.T).sum(axis=0)
+        np.testing.assert_allclose(cs[k] - y.mean(axis=1) * c.sum(axis=0), num, atol=1e-9)
+        np.testing.assert_allclose(z[k, ok], num[ok] / np.sqrt(var[ok]), rtol=1e-6)
 
 
 def test_gene_pair_test_is_calibrated(adata):
-    _, eg2, perm, zperm, keep = _level(adata, "gp")
-    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
-    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
-    assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
-    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
-    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+    _assert_calibrated(_perm_z(adata, "gp"))
 
 
 def test_metabolite_test_is_calibrated(adata):
     """Each metabolite sums two gene pairs that share gene b and have co-expressed a genes, so the
     metabolite variance needs the covariance between its gene pairs, not only their sum."""
-    _, eg2, perm, zperm, keep = _level(adata, "m")
-    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
-    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
-    assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
-    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
-    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+    _assert_calibrated(_perm_z(adata, "m"))
+
+
+@pytest.mark.parametrize("level", ["gp", "m"])
+def test_bernoulli_test_is_calibrated(adata_bernoulli, level):
+    """Binarised sender-only genes have a nonzero standardised value in the other type, and the
+    binarised b genes are not mean 0 within a type: the null mean of the score is not 0."""
+    _assert_calibrated(_perm_z(adata_bernoulli, level))
 
 
 def test_gene_pair_test_is_calibrated_joint_permutation(adata_joint):
-    _, eg2, perm, zperm, keep = _level(adata_joint, "gp")
-    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
-    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
-    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
-    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+    _assert_calibrated(_perm_z(adata_joint, "gp"), all_ratios=False)
 
 
 def test_metabolite_test_is_calibrated_joint_permutation(adata_joint):
     """With fix_ct=None the metabolite variance needs Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q)
     between its gene pairs (here: shared gene b, co-expressed a genes)."""
-    _, eg2, perm, zperm, keep = _level(adata_joint, "m")
-    ratio = perm.var(axis=2, ddof=1)[keep] / eg2[keep]
-    assert 0.85 < np.median(ratio) < 1.18, np.median(ratio)
-    assert np.all((ratio > 0.6) & (ratio < 1.6)), (ratio.min(), ratio.max())
-    false_pos_rate = (zperm[keep] > norm.isf(0.05)).mean()
-    assert 0.03 < false_pos_rate < 0.075, false_pos_rate
+    _assert_calibrated(_perm_z(adata_joint, "m"))
