@@ -96,7 +96,13 @@ def compute_ct_cell_communication(
     seed : int, optional (default: 42)
         Random seed for permutation reproducibility.
     test : {'parametric', 'non-parametric', 'both'}, optional (default: 'both')
-        Specifies which statistical test(s) to run.
+        Specifies which statistical test(s) to run. For sparse genes or small regions (few
+        neighbouring cells between two cell types), prefer the non-parametric test: the parametric
+        p-value is a normal approximation, and for sparse genes the score distribution is skewed,
+        so the parametric tail is anti-conservative. Known limitation: with ``fix_ct=None`` and
+        ``model="bernoulli"``, the parametric null assumes standardised values with mean 0 and
+        variance 1 within each cell type; for genes expressed in few or no cells of a type this
+        overstates the variance, and the parametric test is conservative for those pairs.
     mean : {'algebraic', 'geometric'}, optional (default: 'algebraic')
         Averaging method for multi-gene modules.
     check_analytic_null : bool, optional (default: False)

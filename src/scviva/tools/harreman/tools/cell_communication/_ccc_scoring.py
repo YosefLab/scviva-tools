@@ -566,6 +566,10 @@ def select_significant_interactions(
         Determines which statistical columns to use:
         - Parametric: ``Z_FDR`` / ``Z_pval``, ``C_p``
         - Non-parametric: ``FDR_np`` / ``pval_np``, ``C_np``
+        For sparse genes or small regions (few neighbouring cells between two cell types), prefer
+        "non-parametric" (the results must have been computed with ``test="non-parametric"`` or
+        ``"both"``): the parametric p-value is a normal approximation, and for sparse genes the
+        score distribution is skewed, so the parametric tail is anti-conservative.
     use_FDR : bool, default True
         If True, threshold significance using FDR values.
         If False, use raw p-values.

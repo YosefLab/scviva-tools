@@ -567,7 +567,11 @@ class HarremanAnalysis:
         fdr_threshold
             Significance cutoff.
         test
-            Which test results to filter on.
+            Which test results to filter on. For sparse genes or small regions (few
+            neighbouring cells between two cell types), prefer ``"non-parametric"`` (needs
+            ``compute_cell_communication(test="both")`` or ``"non-parametric"``): the
+            parametric p-value is a normal approximation, and for sparse genes the score
+            distribution is skewed, so the parametric tail is anti-conservative.
         use_fdr
             Use FDR or raw p-values.
         ct_aware
