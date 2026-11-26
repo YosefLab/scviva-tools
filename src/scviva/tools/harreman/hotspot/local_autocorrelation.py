@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from scviva.tools.harreman._data import harreman_data_hash, harreman_data_url
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
-from scviva.tools.harreman.tools.knn import make_weights_non_redundant
+from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
 from . import models
@@ -190,7 +190,7 @@ def compute_local_autocorrelation(
     adata.var.loc[genes, "local_autocorrelation"] = True
 
     # Compute weights
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocsr()
+    weights = get_non_redundant_weights(adata).tocsr()
     Wtot2 = torch.tensor((weights.data**2).sum(), dtype=dtype, device=device)
     D = torch.tensor(
         np.asarray(weights.sum(axis=1)).ravel() + np.asarray(weights.sum(axis=0)).ravel(),

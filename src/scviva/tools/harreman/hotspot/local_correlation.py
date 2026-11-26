@@ -9,7 +9,7 @@ from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
-from scviva.tools.harreman.tools.knn import make_weights_non_redundant
+from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
 from .local_autocorrelation import (
@@ -98,7 +98,7 @@ def compute_local_correlation(
     counts = standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=True)
 
     # Compute weights
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocsr()
+    weights = get_non_redundant_weights(adata).tocsr()
     D = torch.tensor(
         np.asarray(weights.sum(axis=1)).ravel() + np.asarray(weights.sum(axis=0)).ravel(),
         dtype=dtype,

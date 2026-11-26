@@ -12,7 +12,7 @@ from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
-from scviva.tools.harreman.tools.knn import make_weights_non_redundant
+from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
 from .local_autocorrelation import _spmm, center_counts_torch
@@ -109,7 +109,7 @@ def calculate_module_scores(
 def _smoothing_operators(adata, device):
     """(W + W^T) as CSR and the per-cell weight sums used to smooth module counts."""
     dtype = stats_dtype(device)
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
+    weights = get_non_redundant_weights(adata).tocoo()
     weights = torch.sparse_coo_tensor(
         torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
         torch.tensor(weights.data, dtype=dtype, device=device),
