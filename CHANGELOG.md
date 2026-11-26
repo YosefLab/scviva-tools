@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- {func}`scviva.tl.harreman.hs.compute_local_correlation` computes the pairwise statistics over
+  blocks of genes sized to a 4 GB working-set budget by default (`chunk_memory_gb=4.0`). Peak
+  memory drops from the centered counts plus two full cells x genes products to the centered
+  counts plus one block (952k-bead Slide-seq colon, 2,868 genes: 107 GB -> 30 GB, 76 s -> 94 s).
+  Data that fits the budget takes the previous single pass; results match it to round-off.
+  `gene_chunk_size=` sets the block size directly and overrides the budget;
+  `chunk_memory_gb=None` restores the single pass.
+
 ### Changed
 
 - Hotspot centering (autocorrelation, pairwise correlation, module scores) no longer
