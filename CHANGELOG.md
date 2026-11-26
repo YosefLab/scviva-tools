@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- {func}`scviva.tl.harreman.hs.calculate_module_scores` builds its graph operators once per call
+  instead of once per module, as CSR: about 3x faster (1M cells: 68 s -> 24 s). Scores and
+  loadings are unchanged.
 - {func}`scviva.tl.harreman.tl.compute_knn_graph` builds the graph faster and takes `n_jobs=` for
   the neighbor search: the weights and their non-redundant form are built with sparse algebra,
   the non-redundant form is computed once per graph, and the per-sample graph no longer goes
