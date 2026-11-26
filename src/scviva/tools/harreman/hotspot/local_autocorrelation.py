@@ -205,7 +205,7 @@ def compute_local_autocorrelation(
         x = standardize_counts(adata, x, model, num_umi, sample_specific)
         WXt = _spmm(weights, x.T)
         G = (x.T * WXt).sum(dim=0)
-        G_max = 0.5 * torch.sum((x**2) * D[None, :], dim=1)
+        G_max = _half_sum_sq_times_degree(x, D)
         return (x if permutation_test else None), G, G_max
 
     n_genes, n_cells = counts.shape
@@ -358,6 +358,23 @@ def _spmm(weights, dense):
     out = torch.empty((n_rows, n_cols), dtype=dense.dtype, device=dense.device)
     for a in range(0, n_cols, step):
         out[:, a : a + step] = torch.sparse.mm(weights, dense[:, a : a + step])
+    return out
+
+
+# Temporaries created while centering are bounded to about this many elements per chunk
+_CENTER_CHUNK_ELEMS = 2**24
+
+
+def _row_chunks(n_rows, n_cols):
+    step = max(1, _CENTER_CHUNK_ELEMS // max(n_cols, 1))
+    return [(s, min(s + step, n_rows)) for s in range(0, n_rows, step)]
+
+
+def _half_sum_sq_times_degree(x, D):
+    """``0.5 * torch.sum((x**2) * D[None, :], dim=1)`` in row chunks (no full-size temporaries)."""
+    out = torch.empty(x.shape[0], dtype=x.dtype, device=x.device)
+    for a, b in _row_chunks(x.shape[0], x.shape[1]):
+        out[a:b] = 0.5 * torch.sum((x[a:b] ** 2) * D[None, :], dim=1)
     return out
 
 

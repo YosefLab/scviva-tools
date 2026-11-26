@@ -12,7 +12,12 @@ from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_
 from scviva.tools.harreman.tools.knn import make_weights_non_redundant
 from scviva.utils import resolve_device, stats_dtype
 
-from .local_autocorrelation import _spmm, _to_torch_csr, standardize_counts
+from .local_autocorrelation import (
+    _half_sum_sq_times_degree,
+    _spmm,
+    _to_torch_csr,
+    standardize_counts,
+)
 
 
 def compute_local_correlation(
@@ -214,7 +219,7 @@ def compute_pairwise_correlation_results(
             results["analytic_null_lc_zs_perm"] = lc_zs_perm_array.cpu().numpy()
             results["analytic_null_lc_pvals_perm"] = lc_pvals_perm_array.cpu().numpy()
 
-    gene_maxs = 0.5 * torch.sum((counts**2) * D[None, :], dim=1)  # shape (n_genes,)
+    gene_maxs = _half_sum_sq_times_degree(counts, D)  # shape (n_genes,)
     lc_maxs = (gene_maxs[:, None] + gene_maxs[None, :]) / 2
     lcs = lcs / lc_maxs
 
