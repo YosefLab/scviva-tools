@@ -141,9 +141,8 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9)
         counts_sub = center_counts_torch(counts_sub, num_umi, model)
 
     # Smooth the counts using weights
-    out = torch.matmul(
-        weights + weights.transpose(0, 1), counts_sub.T
-    )  # (cells x cells) @ (cells x genes)^T = (cells x genes)^T
+    w_sym = (weights + weights.transpose(0, 1)).coalesce().to_sparse_csr()
+    out = torch.sparse.mm(w_sym, counts_sub.T)  # (cells x genes)
     weights_sum = (
         torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
     )  # shape (cells,)
