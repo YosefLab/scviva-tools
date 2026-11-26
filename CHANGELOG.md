@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Data that fits the budget takes the previous single pass; results match it to round-off.
   `gene_chunk_size=` sets the block size directly and overrides the budget;
   `chunk_memory_gb=None` restores the single pass.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` takes `algorithm=` for the neighbor search:
+  `"auto"` (default; an exact ball tree for coordinates with up to 3 dimensions, exact brute
+  force above), `"ball_tree"`, `"kd_tree"`, `"brute"`, or `"pynndescent"` (approximate, as
+  Hotspot's `approx_neighbors=True`). With `"auto"`, graphs on 2-3 dimensional spatial
+  coordinates are unchanged; graphs on latent embeddings (`obsm["X_pca"]`, an scVI latent) are
+  built by exact brute force instead of a ball tree, which is much faster there (300k cells,
+  30 PCs: 12 s instead of 479 s) and gives the same neighbors except where candidates are
+  (near-)equidistant.
 
 ### Changed
 
@@ -30,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the non-redundant form is computed once per graph, and the per-sample graph no longer goes
   through `lil_matrix`. At 1M cells graph construction takes 11 s instead of 36 s (k=30) and
   70 s instead of 253 s (k=300); the graph is unchanged.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` with `distances_obsp_key=` (a precomputed
+  graph, e.g. from `sc.pp.neighbors`) and `sample_key=` no longer densifies each sample's block
+  of the distance matrix (memory grew with the square of the sample size); the graph is the same.
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, architecture, FAQ),
   Reference (API, models) and Project, with a new citation page, following

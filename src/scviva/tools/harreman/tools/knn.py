@@ -81,8 +81,9 @@ def compute_knn_graph(
     adata
         AnnData object.
     compute_neighbors_on_key
-        Key in `adata.obsm` to use for computing neighbors. If `None`, use neighbors stored in
-        `adata`. If no neighbors have been previously computed an error will be raised.
+        Key in `adata.obsm` to compute neighbours on: spatial coordinates (e.g. ``"spatial"``) or a
+        latent embedding for non-spatial data (e.g. ``"X_pca"`` or an scVI latent). If `None`,
+        use the neighbours given by ``distances_obsp_key`` (or ``tree``).
     distances_obsp_key
         Distances encoding cell-cell similarities directly. Shape is (cells x cells). Input is key
         in `adata.obsp`.
@@ -97,8 +98,10 @@ def compute_knn_graph(
         within the neighborhood. The weight for a cell with distance d decays as exp(-d^2/D), where
         D is the distance to the `n_neighbors`/`neighborhood_factor`-th neighbor.
     sample_key
-        Sample information in case the data contains different samples or samples from different
-        conditions. Input is key in `adata.obs`.
+        Key in `adata.obs`. If given, neighbours are searched within each sample only and the
+        statistics centre counts per sample (for spatial sections from different samples or
+        conditions). Leave ``None`` (default) for a latent embedding shared across samples,
+        where cells of different samples should be able to be neighbours.
     tree
         Root tree node. Can be created using ete3.Tree
     use_gpu
