@@ -24,7 +24,8 @@ def test_spmm_split_matches_single_product(monkeypatch):
     )
     x = torch.tensor(rng.normal(size=(37, 300)))
     ref = torch.sparse.mm(w_t, x.T)
-    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 300 * 4)  # 4 columns per piece
+    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 300 * 4)  # 37 columns is above the limit
+    monkeypatch.setattr(lac, "_SPMM_PIECE_ELEMS", 300 * 4)  # 4 columns per piece
     out = lac._spmm(w_t, x.T)
     assert out.shape == ref.shape
     # MKL may pick a different kernel for narrower pieces (seen on Intel Xeon: ~3e-15 apart),
@@ -51,9 +52,29 @@ def test_hotspot_results_unchanged_by_split(monkeypatch, model):
     a, b = _adata(), _adata()
     lac.compute_local_autocorrelation(a, layer_key="counts", model=model, device="cpu")
     lco.compute_local_correlation(a, genes=a.var_names[:12], device="cpu")
-    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 400 * 3)  # force 3-column pieces
+    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 400 * 3)  # force the split
+    monkeypatch.setattr(lac, "_SPMM_PIECE_ELEMS", 400 * 3)  # 3-column pieces
     lac.compute_local_autocorrelation(b, layer_key="counts", model=model, device="cpu")
     lco.compute_local_correlation(b, genes=b.var_names[:12], device="cpu")
     ra, rb = a.uns["gene_autocorrelation_results"], b.uns["gene_autocorrelation_results"]
     np.testing.assert_allclose(rb["Z"].values, ra["Z"].values, rtol=0, atol=1e-10)
     np.testing.assert_allclose(b.uns["lc_zs"].values, a.uns["lc_zs"].values, rtol=0, atol=1e-10)
+
+
+def test_spmm_splits_only_above_the_limit(monkeypatch):
+    w = sp.random(50, 50, density=0.1, random_state=0, format="csr")
+    w_t = torch.sparse_csr_tensor(
+        torch.tensor(w.indptr), torch.tensor(w.indices), torch.tensor(w.data), size=w.shape
+    )
+    x = torch.ones(50, 10, dtype=torch.float64)
+    calls = []
+    real_mm = torch.sparse.mm
+    monkeypatch.setattr(torch.sparse, "mm", lambda a, b: calls.append(b.shape[1]) or real_mm(a, b))
+    monkeypatch.setattr(lac, "_SPMM_PIECE_ELEMS", 50 * 4)
+    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 50 * 10)  # at the limit: one call
+    lac._spmm(w_t, x)
+    assert calls == [10]
+    calls.clear()
+    monkeypatch.setattr(lac, "_SPMM_MAX_OUTPUT_ELEMS", 50 * 10 - 1)  # above: 4 + 4 + 2 columns
+    lac._spmm(w_t, x)
+    assert calls == [4, 4, 2]

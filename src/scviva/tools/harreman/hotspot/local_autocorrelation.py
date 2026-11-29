@@ -341,16 +341,20 @@ def compute_gene_autocorrelation_results(
 # torch's CPU CSR x dense kernel (MKL) indexes the dense output with 32-bit integers: once the
 # output has more than 2**31 - 1 elements it returns zeros for the rows past that point
 # (contiguous operand) or crashes with SIGSEGV (transposed operand, e.g. ``counts.T``), e.g.
-# 952k cells x 2,256+ genes. Such products are split over output columns.
+# 952k cells x 2,256+ genes. Such products are split over output columns, on CPU only: CUDA is
+# not affected, so GPU products always run as a single call.
 _SPMM_MAX_OUTPUT_ELEMS = 2**31 - 1
+# Output elements per piece when a product is split. Only one piece is alive at a time on top of
+# the output, so this bounds the extra memory (2**28 float64 values = 2 GiB).
+_SPMM_PIECE_ELEMS = 2**28
 
 
 def _spmm(weights, dense):
-    """``torch.sparse.mm(weights, dense)``, split over output columns if it is too large."""
+    """``torch.sparse.mm(weights, dense)``, split over output columns if too large for CPU."""
     n_rows, n_cols = weights.shape[0], dense.shape[1]
-    step = max(1, _SPMM_MAX_OUTPUT_ELEMS // max(n_rows, 1))
-    if n_cols <= step:
+    if dense.device.type != "cpu" or n_rows * n_cols <= _SPMM_MAX_OUTPUT_ELEMS:
         return torch.sparse.mm(weights, dense)
+    step = max(1, _SPMM_PIECE_ELEMS // max(n_rows, 1))
     out = torch.empty((n_rows, n_cols), dtype=dense.dtype, device=dense.device)
     for a in range(0, n_cols, step):
         out[:, a : a + step] = torch.sparse.mm(weights, dense[:, a : a + step])

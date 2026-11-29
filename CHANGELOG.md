@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sparse CSR x dense product fails once its output exceeds 2**31 - 1 elements: it segfaults, or
   returns zeros for every row past that point. Pairwise local correlation reaches this at about
   2,150 genes for 1 million cells; a 952,000-bead Slide-seq colon section with 2,868 genes
-  segfaulted. These products are now split over output columns, so each piece stays under the
+  segfaulted. On CPU, these products are now split over output columns, so each piece stays under the
   limit. Results are unchanged. CUDA was not affected.
 - `SpatialStereoscope.from_rna_model` accepts spatial data whose genes are a subset of the genes
   of the reference `RNAStereoscope` model, in any order: the gene-specific parameters of the
