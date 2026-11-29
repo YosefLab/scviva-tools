@@ -79,32 +79,36 @@ class HarremanAnalysis:
           proportion-weighted count matrix as ``adata.layers[cell_type]``.
         - RESOLVI: calls ``model.get_normalized_expression()`` and attaches as
           ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``). When
-          ``layer_key`` is ``None`` this layer becomes the ``layer_key``, so all later
-          steps read the denoised expression instead of ``adata.X``. See the Notes for
-          what the layer contains.
+          ``layer_key`` is ``None`` this layer becomes the default layer of
+          :meth:`compute_cell_communication`; the other steps keep reading ``adata.X``.
+          See the Notes for what the layer contains and which test to use on it.
         - SCVIVA: calls ``model.get_latent_representation()`` and attaches as
           ``adata.obsm[HARREMAN_LATENT_OBSM]``.
 
         Model reference is dropped after extraction.
     layer_key
-        Layer to use for counts. ``None`` uses ``adata.X``, or the denoised layer when a
-        RESOLVI model is passed. A layer given here is always used, also with a model.
+        Layer to use for counts. ``None`` uses ``adata.X``. A layer given here is used by
+        every step, also with a model; with a RESOLVI model, :meth:`compute_cell_communication`
+        then reads this layer instead of the denoised one.
 
     Notes
     -----
     The RESOLVI denoised layer is the output of ``model.get_normalized_expression()``:
     normalized expression (with the default ``library_size=1``, each gene's fraction of
-    the expression of a cell), not counts. This matters for the choice of test:
+    the expression of a cell), not counts. It is therefore only the default layer of
+    :meth:`compute_cell_communication`, and only the non-parametric test applies to it:
 
-    - The parametric test of :meth:`compute_cell_communication` assumes standardized
-      values. With the default ``model=None`` the values are used as they are, so the Z
-      scores are proportional to the magnitude of the values and are close to zero on
-      this layer: ``select_significant_interactions()`` with the default
-      ``test="parametric"`` then selects nothing. ``model="danb"`` and
-      ``model="bernoulli"`` are models for counts and do not apply to this layer;
-      ``model="normal"`` standardizes each gene and does not depend on the scale.
+    - :meth:`filter_genes`, :meth:`compute_gene_pairs` and the Hotspot steps (``ha.hs``)
+      fit count models (``"danb"``, ``"bernoulli"``) or count the cells that express a
+      gene, so they keep reading ``layer_key`` (``adata.X`` by default).
+    - The parametric test assumes standardized values. On this layer its Z scores scale
+      with the values and are close to zero, so it would select nothing. When the
+      parametric test would run on the denoised layer, ``test="parametric"`` raises a
+      ``ValueError`` in :meth:`compute_cell_communication`,
+      :meth:`compute_interacting_cell_scores` and :meth:`select_significant_interactions`,
+      and ``test="both"`` warns.
     - The non-parametric (permutation) test does not depend on the scale of the values.
-      Use ``select_significant_interactions(test="non-parametric")`` with this layer.
+      Use ``test="non-parametric"`` in these steps.
 
     Lower-level functions are grouped under accessors that default to this
     object's AnnData:
@@ -134,12 +138,12 @@ class HarremanAnalysis:
     >>> ha.compute_gene_pairs()
     >>> ha.compute_cell_communication(mode="cell_type")
 
-    With RESOLVI model (the denoised layer is used in every step):
+    With RESOLVI model (the denoised layer is used for the communication scores):
 
     >>> ha = HarremanAnalysis(adata, model=resolvi_model)
     >>> ha.setup(compute_neighbors_on_key="spatial", species="human")
     >>> ha.compute_gene_pairs()
-    >>> ha.compute_cell_communication()
+    >>> ha.compute_cell_communication(test="non-parametric")
     >>> ha.select_significant_interactions(test="non-parametric")
     """
 
@@ -156,6 +160,10 @@ class HarremanAnalysis:
 
         self._adata = adata
         self._layer_key = layer_key
+        # Default layer of compute_cell_communication when it differs from layer_key
+        # (the RESOLVI denoised layer), and the parametric-test layer of the last CCC run.
+        self._ccc_layer_key: str | None = None
+        self._ccc_p_test_layer: str | None = None
         self._completed_steps: set[str] = set()
         self._is_deconvolved = False
         self._ccc_mode: str | None = None
@@ -184,10 +192,13 @@ class HarremanAnalysis:
         elif model_type == MODEL_RESOLVI:
             self._extract_resolvi_outputs(model, adata)
             if self._layer_key is None:
-                self._layer_key = HARREMAN_DENOISED_LAYER
+                # Normalized expression, not counts: only the cell communication scores
+                # read it. Gene filtering, gene pairs and Hotspot keep reading adata.X.
+                self._ccc_layer_key = HARREMAN_DENOISED_LAYER
                 logger.info(
-                    "HarremanAnalysis: using layer '%s' (RESOLVI normalized expression) as "
-                    "layer_key.",
+                    "HarremanAnalysis: compute_cell_communication() will use layer '%s' "
+                    "(RESOLVI normalized expression) with the non-parametric test; the other "
+                    "steps use adata.X.",
                     HARREMAN_DENOISED_LAYER,
                 )
         elif model_type == MODEL_SCVIVA:
@@ -288,6 +299,7 @@ class HarremanAnalysis:
         downstream = {STEP_FILTER, STEP_GENE_PAIRS, STEP_CCC, STEP_ICS, STEP_SIG}
         self._completed_steps -= downstream
         self._ccc_mode = None
+        self._ccc_p_test_layer = None
 
         # Store run-specific keys under the harreman namespace to avoid collisions
         # with other scvi tools that write to the same top-level uns keys.
@@ -303,6 +315,7 @@ class HarremanAnalysis:
                 "species": species,
                 "database": database,
                 "layer_key": self._layer_key,
+                "ccc_layer_key": self._ccc_layer_key,
                 "compute_neighbors_on_key": compute_neighbors_on_key,
                 "cell_type_key": cell_type_key,
                 "sample_key": sample_key,
@@ -323,6 +336,27 @@ class HarremanAnalysis:
                 f"{step}() requires {prereq}() to be run first. "
                 f"Call ha.{prereq}() before continuing."
             )
+
+    @staticmethod
+    def _check_parametric_layer(test: str, layer: str | None, step: str) -> None:
+        """Refuse the parametric test on the RESOLVI denoised layer (warn for ``"both"``)."""
+        if layer != HARREMAN_DENOISED_LAYER or test == "non-parametric":
+            return
+        message = (
+            f"{step}(test='{test}'): the parametric test does not apply to layer "
+            f"'{HARREMAN_DENOISED_LAYER}', which holds RESOLVI normalized expression, not "
+            "counts. Its Z scores scale with the values and are close to zero, so it selects "
+            "nothing. Use test='non-parametric'."
+        )
+        if test == "parametric":
+            raise ValueError(message)
+        import warnings
+
+        warnings.warn(
+            message + " The parametric results are computed but should not be used.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     # ── Properties ────────────────────────────────────────────────────────────
 
@@ -486,30 +520,37 @@ class HarremanAnalysis:
             Averaging method for multi-gene interactions.
         layer_key_p_test
             Layer to use for the parametric test. Defaults to the layer set at
-            construction time (``layer_key``).
+            construction time (``layer_key``), or the RESOLVI denoised layer when a
+            RESOLVI model was passed without ``layer_key``.
         layer_key_np_test
-            Layer to use for the non-parametric test. Defaults to the layer set at
-            construction time (``layer_key``). Pass a different value from
-            ``layer_key_p_test`` to use separate layers (e.g. raw counts vs log-norm).
+            Layer to use for the non-parametric test. Same default as
+            ``layer_key_p_test``. Pass a different value from ``layer_key_p_test`` to use
+            separate layers (e.g. raw counts vs log-norm).
         device
             PyTorch device string. ``None`` uses the underlying default.
         verbose
             Print progress.
+
+        Raises
+        ------
+        ValueError
+            If ``test="parametric"`` would run on the RESOLVI denoised layer (``test="both"``
+            warns instead). See the Notes of :class:`HarremanAnalysis`.
         """
         self._require(STEP_CCC)
         if mode not in ("standard", "cell_type"):
             raise ValueError(f"mode must be 'standard' or 'cell_type', got '{mode}'")
 
         resolved_model = model if model is not None else "none"
+        default_layer = self._ccc_layer_key if self._ccc_layer_key is not None else self._layer_key
+        p_test_layer = layer_key_p_test if layer_key_p_test is not None else default_layer
+        np_test_layer = layer_key_np_test if layer_key_np_test is not None else default_layer
+        self._check_parametric_layer(test, p_test_layer, "compute_cell_communication")
 
         kwargs = {
             "adata": self._adata,
-            "layer_key_p_test": (
-                layer_key_p_test if layer_key_p_test is not None else self._layer_key
-            ),
-            "layer_key_np_test": (
-                layer_key_np_test if layer_key_np_test is not None else self._layer_key
-            ),
+            "layer_key_p_test": p_test_layer,
+            "layer_key_np_test": np_test_layer,
             "model": resolved_model,
             "M": n_permutations,
             "seed": seed,
@@ -527,6 +568,7 @@ class HarremanAnalysis:
             _compute_cell_communication(**kwargs)
 
         self._ccc_mode = mode
+        self._ccc_p_test_layer = p_test_layer
         self._completed_steps.add(STEP_CCC)
 
     def compute_interacting_cell_scores(
@@ -563,6 +605,9 @@ class HarremanAnalysis:
         self._require(STEP_ICS)
         if mode not in ("standard", "cell_type"):
             raise ValueError(f"mode must be 'standard' or 'cell_type', got '{mode}'")
+        self._check_parametric_layer(
+            test, self._ccc_p_test_layer, "compute_interacting_cell_scores"
+        )
         if self._ccc_mode is not None and mode != self._ccc_mode:
             import warnings
 
@@ -616,8 +661,17 @@ class HarremanAnalysis:
         ct_aware
             Whether to filter cell-type-aware results. Defaults to ``True`` when
             a cell type key was registered.
+
+        Raises
+        ------
+        ValueError
+            If ``test="parametric"`` and the parametric test of
+            :meth:`compute_cell_communication` ran on the RESOLVI denoised layer.
         """
         self._require(STEP_SIG)
+        self._check_parametric_layer(
+            test, self._ccc_p_test_layer, "select_significant_interactions"
+        )
         if ct_aware is None:
             ct_aware = self._ccc_mode == "cell_type"
         _select_significant_interactions(
