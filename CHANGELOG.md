@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - {func}`scviva.tl.harreman.hs.compute_local_correlation` computes the pairwise statistics over
   blocks of genes sized to a 4 GB working-set budget by default (`chunk_memory_gb=4.0`). Peak
   memory drops from the centered counts plus two full cells x genes products to the centered
-  counts plus one block (952k-bead Slide-seq colon, 2,868 genes: 107 GB -> 30 GB, 76 s -> 94 s).
+  counts plus one block (952k-bead Slide-seq colon, 2,868 genes, together with the other Hotspot
+  changes below: 109 GB -> 32 GB and 158 s -> 80 s for the pairwise step).
   Data that fits the budget takes the previous single pass; results match it to round-off.
   `gene_chunk_size=` sets the block size directly and overrides the budget;
   `chunk_memory_gb=None` restores the single pass.
@@ -21,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   force above), `"ball_tree"`, `"kd_tree"`, `"brute"`, or `"pynndescent"` (approximate, as
   Hotspot's `approx_neighbors=True`). With `"auto"`, graphs on 2-3 dimensional spatial
   coordinates are unchanged; graphs on latent embeddings (`obsm["X_pca"]`, an scVI latent) are
-  built by exact brute force instead of a ball tree, which is much faster there (300k cells,
-  30 PCs: 12 s instead of 479 s) and gives the same neighbors except where candidates are
+  built by exact brute force instead of a ball tree, which is much faster there (177k cells,
+  50 PCs: 5 s instead of 71 min) and gives the same neighbors except where candidates are
   (near-)equidistant.
 
 ### Changed
@@ -31,13 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   materializes the count model's unused genes x cells intermediates: up to five fewer full-size
   copies at the peak (32,701 cells x 6,942 genes: 13.5 -> 8.5 GB), with identical results.
 - {func}`scviva.tl.harreman.hs.calculate_module_scores` builds its graph operators once per call
-  instead of once per module, as CSR: about 3x faster (1M cells: 68 s -> 24 s). Scores and
-  loadings are unchanged.
+  instead of once per module, as CSR: 1M cells 96 s -> 17 s, 952k-bead Slide-seq colon
+  879 s -> 75 s. Scores and loadings are unchanged.
 - {func}`scviva.tl.harreman.tl.compute_knn_graph` builds the graph faster and takes `n_jobs=` for
   the neighbor search: the weights and their non-redundant form are built with sparse algebra,
   the non-redundant form is computed once per graph, and the per-sample graph no longer goes
-  through `lil_matrix`. At 1M cells graph construction takes 11 s instead of 36 s (k=30) and
-  70 s instead of 253 s (k=300); the graph is unchanged.
+  through `lil_matrix`. At 1M cells (k=30) graph construction takes 16 s instead of 23 s; the
+  graph is unchanged.
 - {func}`scviva.tl.harreman.tl.compute_knn_graph` with `distances_obsp_key=` (a precomputed
   graph, e.g. from `sc.pp.neighbors`) and `sample_key=` no longer densifies each sample's block
   of the distance matrix (memory grew with the square of the sample size); the graph is the same.
