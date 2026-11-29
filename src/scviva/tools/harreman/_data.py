@@ -14,16 +14,16 @@ HARREMAN_DATA_HASHES = {
         "sha256:48b3b493c624b267b88a8dc709dbac81c3e6c601a5d0346f3073ce50a0abb1bc"
     ),
     "HarremanDB/HarremanDB_human.csv": (
-        "sha256:34d389de1d3a039b2f481444ba9f868da249c771e6d46ecdc89712be95b19258"
+        "sha256:63e030ae7b2797d64e17f4b66e14ca63d0f34c19dce9f22e122f97493bda454a"
     ),
     "HarremanDB/HarremanDB_human_extracellular.csv": (
-        "sha256:9848602df48fb70c59060ac378016d4eb58c826ddd754af427379d43ef1be789"
+        "sha256:428a85a9155f010a3f98d556decda88207f4899ffdd1ac14aafd2c7fff8c5e0e"
     ),
     "HarremanDB/HarremanDB_mouse.csv": (
-        "sha256:d05c1eeda6975a9a25c5b007ddb696ff41f43bca525103a7164196bd54b92f24"
+        "sha256:285b6ea44060edb1d963c92914a3f3065c96bf42265e6ba9cdcf1c856cb35fef"
     ),
     "HarremanDB/HarremanDB_mouse_extracellular.csv": (
-        "sha256:7bfbb2b4c10d5e9ba8b5f2cb4d3c86cc2252c657887820a611e0e02b424850a3"
+        "sha256:a5d74fcde3f274544454b3a7211bb294557d8f9d8e367a3cbf6dc5d6a4b51db0"
     ),
     "HarremanDB/Heterodimer_info_human.csv": (
         "sha256:e2e5f53a0fcdeebedd012c9c9924a8a4ff451e3ba0658d37f56f11450651b063"

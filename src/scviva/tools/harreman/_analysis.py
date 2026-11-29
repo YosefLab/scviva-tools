@@ -208,6 +208,7 @@ class HarremanAnalysis:
         sample_key: str | None = None,
         spot_diameter: int = 10,
         extracellular_only: bool = True,
+        use_directionality: bool = False,
         use_gpu: bool | None = None,
     ) -> None:
         """Register adata with HarremanDB and build the spatial proximity graph.
@@ -232,6 +233,12 @@ class HarremanAnalysis:
             Spot diameter of the spatial technology.
         extracellular_only
             Restrict HarremanDB to extracellular metabolites only.
+        use_directionality
+            Label transporter genes as importers/exporters using the transport direction
+            derived from genome-scale metabolic models (``Import_genes`` /
+            ``Export_genes`` columns of HarremanDB). Importer–importer and
+            exporter–exporter gene pairs are then not tested. If ``False`` (default),
+            all transporter genes are treated as bidirectional.
         use_gpu
             ``None`` (default) tries GPU via rapids_singlecell/cuML and falls back to CPU.
             ``False`` forces CPU. ``True`` raises if GPU is unavailable.
@@ -241,6 +248,7 @@ class HarremanAnalysis:
             species=species,
             database=database,
             extracellular_only=extracellular_only,
+            use_directionality=use_directionality,
         )
         _compute_knn_graph(
             self._adata,

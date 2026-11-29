@@ -219,7 +219,7 @@ def modify_uns_hotspot(adata):
 
 def modify_uns_harreman(adata):
     """Convert Harreman fields to h5ad-compatible representations."""
-    uns_keys = ["ligand", "receptor", "LR_database", "import_export"]
+    uns_keys = ["ligand", "receptor", "LR_database", "importer", "exporter", "import_export"]
     for uns_key in uns_keys:
         if uns_key in adata.uns.keys():
             adata.uns[uns_key] = adata.uns[uns_key].fillna("NA")
@@ -450,7 +450,7 @@ def recover_uns_hotspot(adata):
 
 def recover_uns_harreman(adata):
     """Restore Harreman fields after reading an h5ad file."""
-    uns_keys = ["ligand", "receptor", "LR_database", "import_export"]
+    uns_keys = ["ligand", "receptor", "LR_database", "importer", "exporter", "import_export"]
     for uns_key in uns_keys:
         if uns_key in adata.uns.keys():
             adata.uns[uns_key] = adata.uns[uns_key].replace("NA", np.nan)
