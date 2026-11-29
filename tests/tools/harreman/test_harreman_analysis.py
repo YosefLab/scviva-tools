@@ -500,7 +500,8 @@ def _fake_resolvi(adata: AnnData) -> ResolVI:
     )
 
 
-def test_resolvi_model_denoised_layer_is_used_by_every_step(adata_spatial, monkeypatch):
+def test_resolvi_model_denoised_layer_only_for_cell_communication(adata_spatial, monkeypatch):
+    """The denoised layer (normalized expression) is the CCC default; counts feed the rest."""
     import scviva.tools.harreman._analysis as _mod
     from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
 
@@ -511,28 +512,94 @@ def test_resolvi_model_denoised_layer_is_used_by_every_step(adata_spatial, monke
     np.testing.assert_array_equal(
         adata_spatial.layers[HARREMAN_DENOISED_LAYER], model.get_normalized_expression().values
     )
-    assert ha._layer_key == HARREMAN_DENOISED_LAYER
+    assert ha._layer_key is None
+    assert ha._ccc_layer_key == HARREMAN_DENOISED_LAYER
 
     ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5)
     params = adata_spatial.uns[HARREMAN_UNS_KEY][HARREMAN_PARAMS_KEY]
-    assert params["layer_key"] == HARREMAN_DENOISED_LAYER
+    assert params["layer_key"] is None
+    assert params["ccc_layer_key"] == HARREMAN_DENOISED_LAYER
 
     with patch("scviva.tools.harreman._analysis._apply_gene_filtering") as mock_filt:
         ha.filter_genes(feature_elimination=True)
-    assert mock_filt.call_args.kwargs["layer_key"] == HARREMAN_DENOISED_LAYER
+    assert mock_filt.call_args.kwargs["layer_key"] is None
 
     with patch("scviva.tools.harreman._analysis._compute_gene_pairs") as mock_gp:
         ha.compute_gene_pairs()
-    assert mock_gp.call_args.kwargs["layer_key"] == HARREMAN_DENOISED_LAYER
+    assert mock_gp.call_args.kwargs["layer_key"] is None
 
     for mode, target in [
         ("standard", "_compute_cell_communication"),
         ("cell_type", "_compute_ct_cell_communication"),
     ]:
         with patch(f"scviva.tools.harreman._analysis.{target}") as mock_ccc:
-            ha.compute_cell_communication(mode=mode)
+            ha.compute_cell_communication(mode=mode, test="non-parametric")
         assert mock_ccc.call_args.kwargs["layer_key_p_test"] == HARREMAN_DENOISED_LAYER
         assert mock_ccc.call_args.kwargs["layer_key_np_test"] == HARREMAN_DENOISED_LAYER
+
+
+def _ha_resolvi_after_gene_pairs(adata, monkeypatch, layer_key=None):
+    import scviva.tools.harreman._analysis as _mod
+
+    monkeypatch.setattr(_mod, "_extract_interaction_db", _make_mock_extract_db(adata))
+    ha = HarremanAnalysis(adata, model=_fake_resolvi(adata), layer_key=layer_key)
+    ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5)
+    ha._completed_steps.add(STEP_GENE_PAIRS)
+    return ha
+
+
+def test_resolvi_default_flow_does_not_select_nothing_silently(adata_spatial, monkeypatch):
+    """Default calls: the parametric test on the denoised layer warns, then selection raises."""
+    ha = _ha_resolvi_after_gene_pairs(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
+        with pytest.warns(UserWarning, match="test='non-parametric'"):
+            ha.compute_cell_communication()  # test="both"
+    mock_ccc.assert_called_once()
+    with patch("scviva.tools.harreman._analysis._select_significant_interactions") as mock_sig:
+        with pytest.raises(ValueError, match="test='non-parametric'"):
+            ha.select_significant_interactions()  # test="parametric"
+        mock_sig.assert_not_called()
+        ha.select_significant_interactions(test="non-parametric")
+    assert mock_sig.call_args.kwargs["test"] == "non-parametric"
+
+
+def test_resolvi_parametric_test_raises(adata_spatial, monkeypatch):
+    ha = _ha_resolvi_after_gene_pairs(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
+        with pytest.raises(ValueError, match="does not apply to layer 'harreman_denoised'"):
+            ha.compute_cell_communication(test="parametric")
+    mock_ccc.assert_not_called()
+
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication"):
+        ha.compute_cell_communication(test="non-parametric")
+    with patch("scviva.tools.harreman._analysis._compute_interacting_cell_scores") as mock_ics:
+        with pytest.raises(ValueError, match="compute_interacting_cell_scores"):
+            ha.compute_interacting_cell_scores(test="parametric")
+        with pytest.warns(UserWarning, match="compute_interacting_cell_scores"):
+            ha.compute_interacting_cell_scores()  # test="both"
+        ha.compute_interacting_cell_scores(test="non-parametric")
+    assert mock_ics.call_count == 2
+
+
+def test_resolvi_parametric_test_on_counts_is_allowed(adata_spatial, monkeypatch, recwarn):
+    """The check concerns the layer: counts passed for the parametric test are fine."""
+    ha = _ha_resolvi_after_gene_pairs(adata_spatial, monkeypatch)
+    adata_spatial.layers["counts"] = adata_spatial.X.copy()
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
+        ha.compute_cell_communication(layer_key_p_test="counts")  # test="both"
+    assert mock_ccc.call_args.kwargs["layer_key_p_test"] == "counts"
+    with patch("scviva.tools.harreman._analysis._select_significant_interactions"):
+        ha.select_significant_interactions()
+    assert not [w for w in recwarn if "harreman_denoised" in str(w.message)]
+
+
+def test_without_model_parametric_test_is_not_checked(adata_spatial, monkeypatch, recwarn):
+    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication"):
+        ha.compute_cell_communication()
+    with patch("scviva.tools.harreman._analysis._select_significant_interactions"):
+        ha.select_significant_interactions()
+    assert not [w for w in recwarn if "harreman_denoised" in str(w.message)]
 
 
 def test_resolvi_model_explicit_layer_key_wins(adata_spatial):
@@ -542,6 +609,7 @@ def test_resolvi_model_explicit_layer_key_wins(adata_spatial):
     ha = HarremanAnalysis(adata_spatial, model=_fake_resolvi(adata_spatial), layer_key="my_layer")
 
     assert ha._layer_key == "my_layer"
+    assert ha._ccc_layer_key is None
     # the denoised layer is still attached, for use in single steps
     assert HARREMAN_DENOISED_LAYER in adata_spatial.layers
 
@@ -551,11 +619,12 @@ def test_without_model_layer_key_stays_none(adata_spatial):
 
 
 def test_resolvi_model_cell_communication_reads_denoised_values():
-    """End to end on a small LR database: the scores come from the model output, not ``X``."""
+    """End to end on a small LR database: the CCC scores come from the model output, not ``X``."""
     from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
     from scviva.tools.harreman.tools.cell_communication import compute_gene_pairs
 
-    def _ccc_scores(use_model: bool) -> np.ndarray:
+    def _ccc_scores(source: str) -> np.ndarray:
+        """``source``: "model" (the model's default layer), "layer" (passed explicitly), "X"."""
         n_obs = 40
         gene_names = [f"gene{i}" for i in range(8)]
         rng = np.random.default_rng(0)
@@ -574,20 +643,29 @@ def test_resolvi_model_cell_communication_reads_denoised_values():
         adata.uns["receptor"] = pd.DataFrame({0: ["gene1", "gene3"]}, index=["pair0", "pair1"])
 
         model = _fake_resolvi(adata)
-        ha = HarremanAnalysis(adata, model=model if use_model else None)
-        if not use_model:
+        ha = HarremanAnalysis(adata, model=model if source == "model" else None)
+        if source != "model":
             adata.layers[HARREMAN_DENOISED_LAYER] = model.get_normalized_expression().values
         ha.tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=5)
+        # gene pairs are built from the counts in every case
         compute_gene_pairs(adata, layer_key=ha._layer_key, ct_specific=False, verbose=False)
         ha._completed_steps.update({STEP_SETUP, STEP_GENE_PAIRS})
-        ha.compute_cell_communication(test="parametric", device="cpu")
-        assert adata.uns["layer_key_p_test"] == (HARREMAN_DENOISED_LAYER if use_model else None)
-        return np.asarray(adata.uns["ccc_results"]["p"]["gp"]["cs"])
+        ha.compute_cell_communication(
+            test="non-parametric",
+            n_permutations=20,
+            layer_key_np_test=HARREMAN_DENOISED_LAYER if source == "layer" else None,
+            device="cpu",
+        )
+        expected = None if source == "X" else HARREMAN_DENOISED_LAYER
+        assert adata.uns["layer_key_np_test"] == expected
+        return np.asarray(adata.uns["ccc_results"]["np"]["gp"]["cs"])
 
-    scores_x = _ccc_scores(use_model=False)
-    scores_model = _ccc_scores(use_model=True)
+    scores_model = _ccc_scores("model")
     assert np.isfinite(scores_model).all()
-    assert not np.allclose(scores_model, scores_x)
+    # the model's default is the denoised layer ...
+    np.testing.assert_array_equal(scores_model, _ccc_scores("layer"))
+    # ... not the counts in X
+    assert not np.allclose(scores_model, _ccc_scores("X"))
 
 
 # ── Integration tests (require model training) ────────────────────────────────
@@ -720,12 +798,13 @@ def test_integration_resolvi_attaches_denoised_layer(resolvi_model_and_adata):
 
 @pytest.mark.optional
 def test_integration_resolvi_uses_denoised_layer(resolvi_model_and_adata):
-    """RESOLVI: the denoised layer is the layer every later step reads."""
+    """RESOLVI: the denoised layer is the default layer of the cell communication scores."""
     from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
 
     model, adata = resolvi_model_and_adata
     ha = HarremanAnalysis(adata.copy(), model=model)
-    assert ha._layer_key == HARREMAN_DENOISED_LAYER
+    assert ha._layer_key is None
+    assert ha._ccc_layer_key == HARREMAN_DENOISED_LAYER
     denoised = ha.adata.layers[HARREMAN_DENOISED_LAYER]
     # normalized expression: fractions of each cell's expression, not counts
     assert np.isfinite(denoised).all()

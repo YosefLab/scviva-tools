@@ -86,15 +86,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"cell_type"` mode. The relabeling used a chained assignment, which pandas 3 copy-on-write
   turns into a silent no-op, so metabolite-level results and `adata.uns["gene_pair_dict"]` were
   keyed by individual interaction names (e.g. `CCL19_CCR7`) instead of pathways.
-- `HarremanAnalysis(adata, model=resolvi_model)` now uses the denoised expression of the model.
-  The output of `model.get_normalized_expression()` was stored in
-  `adata.layers["harreman_denoised"]`, but `layer_key` stayed `None`, so `filter_genes`,
-  `compute_gene_pairs` and `compute_cell_communication` read `adata.X` and the model had no effect
-  on the results. The layer is now the `layer_key` unless one is passed explicitly. It holds
-  normalized expression, not counts: the parametric test with the default `model=None` gives Z
-  scores close to zero on it, so use `select_significant_interactions(test="non-parametric")`
-  (see the Notes of {class}`scviva.tl.HarremanAnalysis`). Results of analyses that passed a
-  resolVI model change.
+- `HarremanAnalysis(adata, model=resolvi_model)` now uses the denoised expression of the model
+  for the cell communication scores. The output of `model.get_normalized_expression()` was stored
+  in `adata.layers["harreman_denoised"]`, but `compute_cell_communication` read `adata.X`, so the
+  model had no effect on the results. The layer is now the default layer of
+  `compute_cell_communication` unless a `layer_key` is passed. It holds normalized expression, not
+  counts, so `filter_genes`, `compute_gene_pairs` and Hotspot keep reading `layer_key` (`adata.X`
+  by default), and only the non-parametric test applies to it: the parametric test gives Z scores
+  close to zero on this layer. `test="parametric"` on the denoised layer now raises a `ValueError`
+  in `compute_cell_communication`, `compute_interacting_cell_scores` and
+  `select_significant_interactions`, and `test="both"` warns; use `test="non-parametric"` (see the
+  Notes of {class}`scviva.tl.HarremanAnalysis`). Results of analyses that passed a resolVI model
+  change.
 - The `_UP` and `_DOWN` parts that `VisionAnalysis.load_signatures` and `ha.vs.load_signatures`
   add for signed signatures now respect `min_signature_genes`. Before, only the combined
   signature was checked, so a part with fewer genes than the minimum (for example a `_DOWN` part
