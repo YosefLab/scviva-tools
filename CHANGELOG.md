@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enabled, which is the default (`feature_elimination`, `autocorrelation_filt`, `expression_filt`
   and `de_filt` are all `False`). Before, the call returned without filtering any gene and
   without saying so. The defaults are unchanged.
+- `hotspot`'s `compute_local_autocorrelation` now uses blocks to save GPU memory
 
 ### Fixed
 
