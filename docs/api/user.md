@@ -85,6 +85,7 @@ object's AnnData.
    hotspot.compute_local_correlation
    hotspot.create_modules
    hotspot.calculate_module_scores
+   hotspot.group_modules_by_correlation
    hotspot.calculate_super_module_scores
    hotspot.compute_top_scoring_modules
    hotspot.load_metabolic_genes

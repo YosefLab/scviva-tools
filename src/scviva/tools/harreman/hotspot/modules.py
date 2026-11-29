@@ -1,10 +1,11 @@
 import time
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 import torch
 from anndata import AnnData
-from scipy.cluster.hierarchy import linkage
+from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import norm, zscore
 from sklearn.decomposition import PCA
@@ -671,3 +672,94 @@ def calculate_super_module_scores(
     print("Finished computing super-module scores in %.3f seconds" % (time.time() - start))
 
     return
+
+
+def group_modules_by_correlation(
+    adata: AnnData,
+    threshold: float = 0.5,
+    cor_method: Literal["pearson", "spearman"] = "pearson",
+    linkage_method: Literal["average", "single", "complete"] = "average",
+    verbose: bool | None = False,
+) -> dict[int, list[int]]:
+    """
+    Group Hotspot modules into super-modules by clustering their module scores.
+
+    Modules are clustered the way :func:`create_modules` clusters genes, one level up:
+    module-module correlations of ``obsm['module_scores']`` are turned into distances
+    (``1 - r``), clustered hierarchically (average linkage by default), and the tree is
+    cut at ``threshold``. With average linkage, two groups of modules are merged only if
+    the mean correlation between their modules is at least ``threshold``. Modules that
+    do not correlate with any other stay as single-module super-modules, so every module
+    keeps a score.
+
+    The result can be passed to :func:`calculate_super_module_scores`. Inspect it next
+    to :func:`~scviva.pl.harreman.module_score_correlation_plot` before using it,
+    and edit it by hand if the grouping does not make biological sense.
+
+    Parameters
+    ----------
+    adata : AnnData
+        Must contain ``obsm['module_scores']`` (from :func:`calculate_module_scores`),
+        with one column per module named ``"Module <id>"``.
+    threshold : float, default 0.5
+        Minimum correlation for modules to be grouped, between -1 and 1. Higher values
+        give more, smaller super-modules; ``1`` groups only perfectly correlated modules.
+    cor_method : {"pearson", "spearman"}, default "pearson"
+        Correlation between module scores across cells.
+    linkage_method : {"average", "single", "complete"}, default "average"
+        How the correlation between two groups of modules is defined when deciding
+        whether to merge them:
+
+        - ``"average"``: mean correlation over all pairs of modules (as in
+          :func:`create_modules`).
+        - ``"single"``: highest correlation of any pair. A module joins a group if it
+          correlates with any one member, so chains of modules can end up together even
+          when their ends do not correlate (connected components of the
+          ``r >= threshold`` graph).
+        - ``"complete"``: lowest correlation of any pair. Every pair of modules in a
+          super-module correlates at least at ``threshold``.
+    verbose : bool, optional (default: False)
+        If True, print the grouping.
+
+    Returns
+    -------
+    dict
+        ``{super-module id: [module ids]}`` with integer ids. Super-modules are numbered
+        from 1, ordered by their lowest module id, and module ids within each
+        super-module are sorted.
+    """
+    if "module_scores" not in adata.obsm:
+        raise KeyError("adata.obsm['module_scores'] not found; run calculate_module_scores first.")
+    if not -1 <= threshold <= 1:
+        raise ValueError(f"threshold must be between -1 and 1, got {threshold}.")
+
+    module_scores = adata.obsm["module_scores"]
+    module_ids = np.array([int(mod.split(" ")[1]) for mod in module_scores.columns])
+
+    if len(module_ids) < 2:
+        labels = np.ones(len(module_ids), dtype=int)
+    else:
+        # Constant module scores have undefined correlations: treat them as uncorrelated
+        cor = module_scores.corr(method=cor_method).to_numpy()
+        cor = np.nan_to_num(cor, nan=0.0)
+
+        # Correlation -> distance, as in create_modules (offset = highest possible r)
+        dd = cor / 2 + cor.T / 2  # just in case slightly not symmetric
+        np.fill_diagonal(dd, 0)
+        condensed = squareform(dd) * -1
+        offset = 1.0
+        condensed += offset
+        Z = linkage(condensed, method=linkage_method)
+
+        # Cut where the (linkage-defined) group correlation drops below the threshold
+        labels = fcluster(Z, t=offset - threshold, criterion="distance")
+
+    groups = sorted(sorted(module_ids[labels == lab].tolist()) for lab in np.unique(labels))
+    super_module_dict = dict(enumerate(groups, start=1))
+
+    if verbose:
+        print(f"Grouped {len(module_ids)} modules into {len(super_module_dict)} super-modules:")
+        for sm, mods in super_module_dict.items():
+            print(f"  Super-module {sm}: modules {mods}")
+
+    return super_module_dict

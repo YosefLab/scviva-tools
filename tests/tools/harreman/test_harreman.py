@@ -8,6 +8,7 @@ from anndata import AnnData
 
 import scviva.tools.harreman.hotspot.local_autocorrelation as local_autocorrelation
 from scviva.tools import HarremanAnalysis
+from scviva.tools.harreman.hotspot import group_modules_by_correlation
 from scviva.tools.harreman.preprocessing import read_h5ad, write_h5ad
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata
 
@@ -259,6 +260,124 @@ def test_compute_top_scoring_modules(adata_with_autocorrelation):
     _ha(adata_with_autocorrelation).hs.calculate_module_scores()
     top = _ha(adata_with_autocorrelation).hs.compute_top_scoring_modules()
     assert len(top) == adata_with_autocorrelation.n_obs
+
+
+def _adata_with_module_scores(scores: np.ndarray, module_ids: list[int]) -> AnnData:
+    names = [f"cell{i}" for i in range(scores.shape[0])]
+    adata = AnnData(X=np.zeros((scores.shape[0], 1)), obs=pd.DataFrame(index=names))
+    adata.obsm["module_scores"] = pd.DataFrame(
+        scores, index=names, columns=[f"Module {m}" for m in module_ids]
+    )
+    return adata
+
+
+@pytest.fixture
+def chained_module_scores():
+    """Chain 1-2-3: r(1, 2) = r(2, 3) ~ 0.80, r(1, 3) ~ 0.26; module 4 is independent."""
+    rng = np.random.default_rng(0)
+    a, b, c = rng.standard_normal((3, 2000))
+    m1 = a + 0.6 * c
+    m3 = b + 0.6 * c
+    m2 = m1 + m3
+    return np.column_stack([m1, m2, m3, rng.standard_normal(2000)])
+
+
+def test_group_modules_by_correlation_linkage_methods(chained_module_scores):
+    adata = _adata_with_module_scores(chained_module_scores, [1, 2, 3, 4])
+    cor = adata.obsm["module_scores"].corr().to_numpy()
+    r12, r13, r23 = cor[0, 1], cor[0, 2], cor[1, 2]
+    threshold = 0.6
+    assert min(r12, r23) > threshold > (r12 + r13) / 2 > r13
+
+    # single linkage chains 1-2-3 even though 1 and 3 barely correlate
+    single = group_modules_by_correlation(adata, threshold, linkage_method="single")
+    assert single == {1: [1, 2, 3], 2: [4]}
+    # average linkage merges the most correlated pair, but not the third module
+    average = group_modules_by_correlation(adata, threshold, linkage_method="average")
+    assert average in ({1: [1, 2], 2: [3], 3: [4]}, {1: [1], 2: [2, 3], 3: [4]})
+    complete = group_modules_by_correlation(adata, threshold, linkage_method="complete")
+    assert len(complete) == 3
+
+
+def test_group_modules_by_correlation_matches_threshold_rule():
+    """Average linkage: groups merge iff their mean pairwise correlation >= threshold."""
+    rng = np.random.default_rng(1)
+    base = rng.standard_normal((3, 1000))
+    scores = np.column_stack(
+        [base[0], base[0] + 0.3 * rng.standard_normal(1000), base[1], base[2]]
+    )
+    adata = _adata_with_module_scores(scores, [5, 2, 9, 7])
+    assert group_modules_by_correlation(adata, 0.8) == {1: [2, 5], 2: [7], 3: [9]}
+    assert group_modules_by_correlation(adata, 1.0) == {1: [2], 2: [5], 3: [7], 4: [9]}
+    assert group_modules_by_correlation(adata, -1.0) == {1: [2, 5, 7, 9]}
+
+
+def test_group_modules_by_correlation_order_independent(chained_module_scores):
+    ids = [1, 2, 3, 4]
+    expected = group_modules_by_correlation(_adata_with_module_scores(chained_module_scores, ids))
+    perm = [2, 0, 3, 1]
+    shuffled = _adata_with_module_scores(chained_module_scores[:, perm], [ids[i] for i in perm])
+    assert group_modules_by_correlation(shuffled) == expected
+
+
+def test_group_modules_by_correlation_edge_cases():
+    rng = np.random.default_rng(2)
+    one = _adata_with_module_scores(rng.standard_normal((20, 1)), [3])
+    assert group_modules_by_correlation(one) == {1: [3]}
+
+    constant = np.column_stack([np.ones(20), rng.standard_normal(20), rng.standard_normal(20)])
+    adata = _adata_with_module_scores(constant, [1, 2, 3])
+    assert group_modules_by_correlation(adata, 0.99, cor_method="spearman") == {
+        1: [1],
+        2: [2],
+        3: [3],
+    }
+
+    with pytest.raises(ValueError, match="threshold"):
+        group_modules_by_correlation(adata, 1.5)
+    with pytest.raises(KeyError, match="calculate_module_scores"):
+        group_modules_by_correlation(AnnData(X=np.zeros((2, 2))))
+
+
+def test_group_modules_by_correlation_feeds_super_module_scores():
+    """End to end: two overlapping spatial programs give correlated modules that are grouped."""
+    rng = np.random.default_rng(0)
+    n_obs = 300
+    xy = rng.random((n_obs, 2)) * 100
+
+    def blob(cx, cy, width):
+        return np.exp(-((xy[:, 0] - cx) ** 2 + (xy[:, 1] - cy) ** 2) / width)
+
+    programs = [blob(25, 25, 400), blob(75, 75, 400), blob(25, 30, 500)]
+    rates = [0.2 + 5 * programs[g // 5] for g in range(15)] + [np.ones(n_obs)] * 5
+    adata = AnnData(
+        X=rng.poisson(np.column_stack(rates)).astype(float),
+        obs=pd.DataFrame(index=[f"cell{i}" for i in range(n_obs)]),
+        var=pd.DataFrame(index=[f"gene{i}" for i in range(20)]),
+        obsm={"spatial": xy},
+    )
+    ha = _ha(adata)
+    ha.tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=10)
+    ha.hs.compute_local_autocorrelation(model="danb")
+    ha.hs.compute_local_correlation(genes=adata.var_names.tolist())
+    ha.hs.create_modules(min_gene_threshold=3)
+    ha.hs.calculate_module_scores()
+
+    super_module_dict = ha.hs.group_modules_by_correlation()
+    module_ids = sorted(int(m.split(" ")[1]) for m in adata.obsm["module_scores"])
+    assert sorted(m for mods in super_module_dict.values() for m in mods) == module_ids
+    assert 1 < len(super_module_dict) < len(module_ids)  # some, but not all, modules merged
+
+    ha.hs.calculate_super_module_scores(super_module_dict=super_module_dict)
+    assert list(adata.obsm["super_module_scores"].columns) == [
+        f"Module {sm}" for sm in super_module_dict
+    ]
+    module_to_sm = {m: sm for sm, mods in super_module_dict.items() for m in mods}
+    assigned = adata.uns["modules"] != -1
+    expected = adata.uns["modules"][assigned].map(module_to_sm)
+    pd.testing.assert_series_equal(
+        adata.uns["super_modules"][assigned], expected, check_dtype=False, check_names=False
+    )
 
 
 # ── Interaction/module correlation ─────────────────────────────────────────────
