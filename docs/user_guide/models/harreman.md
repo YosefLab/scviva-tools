@@ -30,8 +30,8 @@ The limitations of Harreman include:
 
 Harreman operates in three main steps:
 
-1.  **Spatial graph construction** ({func}`~scviva.tl.harreman.tl.compute_knn_graph`): Builds a spatial proximity graph from cell coordinates, supporting both k-nearest neighbors and radius-based neighborhoods, with optional Gaussian kernel weighting.
-2.  **Local autocorrelation** ({func}`~scviva.tl.harreman.hs.compute_local_autocorrelation`): Identifies spatially variable genes using the local autocorrelation statistic from the Hotspot algorithm (DeTomaso and Yosef, *Cell Systems*, 2021), supporting DANB, Bernoulli, and normal count models.
+1.  **Graph construction** ({func}`~scviva.tl.harreman.tl.compute_knn_graph`): Builds a spatial proximity graph from cell coordinates, supporting both k-nearest neighbors and radius-based neighborhoods, with optional Gaussian kernel weighting. The Hotspot steps (local autocorrelation, pairwise correlation, modules) also run on non-spatial data: build the k-nearest-neighbor graph on a latent embedding such as `obsm["X_pca"]` or an scVI latent instead (see Usage).
+2.  **Local autocorrelation** ({func}`~scviva.tl.harreman.hs.compute_local_autocorrelation`): Identifies spatially variable genes using the local autocorrelation statistic from the Hotspot algorithm (DeTomaso and Yosef, _Cell Systems_, 2021), supporting DANB, Bernoulli, and normal count models.
 3.  **Cell communication** ({func}`~scviva.tl.harreman.tl.compute_cell_communication`): Infers spatially-resolved metabolic exchanges and ligand-receptor interactions between neighboring cells using HarremanDB and CellChatDB.
 
 ## Generative process
@@ -118,6 +118,21 @@ harreman.hs.compute_local_correlation(adata)
 
 # 4. Infer cell-cell communication
 harreman.tl.compute_cell_communication(adata)
+```
+
+For non-spatial data (Hotspot on a latent embedding), build the graph on the embedding and
+leave `sample_key` unset so that cells from different samples can be neighbors. `algorithm`
+selects the neighbor search: the default `"auto"` is exact (a ball tree for 2-3 dimensional
+coordinates, brute force for embeddings) and takes seconds for a few hundred thousand cells.
+`"pynndescent"` is approximate, like Hotspot's `approx_neighbors=True`; it is only slightly
+faster there and can miss neighbors on higher-dimensional embeddings (about 9% of them on 50
+PCs of 177k cells, with default settings), so use it only when the exact search is too slow.
+
+```python
+harreman.tl.compute_knn_graph(adata, compute_neighbors_on_key="X_scVI", n_neighbors=30)
+harreman.hs.compute_local_autocorrelation(adata, layer_key="counts", model="danb")
+harreman.hs.compute_local_correlation(adata)
+harreman.hs.create_modules(adata)
 ```
 
 ## API

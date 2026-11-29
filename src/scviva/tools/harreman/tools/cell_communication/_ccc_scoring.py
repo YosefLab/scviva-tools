@@ -12,7 +12,7 @@ from tqdm import tqdm
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
 )
-from scviva.tools.harreman.tools.knn import make_weights_non_redundant
+from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs
@@ -198,7 +198,7 @@ def run_cell_communication_analysis(
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
 
     # Compute weights
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
+    weights = get_non_redundant_weights(adata).tocoo()
     weights = torch.sparse_coo_tensor(
         torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
         torch.tensor(weights.data, dtype=stats_dtype(device), device=device),
@@ -809,7 +809,7 @@ def compute_interacting_cell_scores(
         cells = adata.obs_names if not use_raw else adata.raw.obs_names
 
     # Compute weights
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
+    weights = get_non_redundant_weights(adata).tocoo()
     weights = torch.sparse_coo_tensor(
         torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
         torch.tensor(weights.data, dtype=stats_dtype(device), device=device),

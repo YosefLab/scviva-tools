@@ -9,8 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.9]
 
+### Added
+
+- {func}`scviva.tl.harreman.hs.compute_local_correlation` computes the pairwise statistics over
+  blocks of genes sized to a 4 GB working-set budget by default (`chunk_memory_gb=4.0`). Peak
+  memory drops from the centered counts plus two full cells x genes products to the centered
+  counts plus one block (952k-bead Slide-seq colon, 2,868 genes, together with the other Hotspot
+  changes below: 109 GB -> 32 GB and 158 s -> 80 s for the pairwise step).
+  Data that fits the budget takes the previous single pass; results match it to round-off.
+  `gene_chunk_size=` sets the block size directly and overrides the budget;
+  `chunk_memory_gb=None` restores the single pass.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` takes `algorithm=` for the neighbor search:
+  `"auto"` (default; an exact ball tree for coordinates with up to 3 dimensions, exact brute
+  force above), `"ball_tree"`, `"kd_tree"`, `"brute"`, or `"pynndescent"` (approximate, as
+  Hotspot's `approx_neighbors=True`). With `"auto"`, graphs on 2-3 dimensional spatial
+  coordinates are unchanged; graphs on latent embeddings (`obsm["X_pca"]`, an scVI latent) are
+  built by exact brute force instead of a ball tree, which is much faster there (177k cells,
+  50 PCs: 5 s instead of 71 min) and gives the same neighbors except where candidates are
+  (near-)equidistant.
+
 ### Changed
 
+- Hotspot centering (autocorrelation, pairwise correlation, module scores) no longer
+  materializes the count model's unused genes x cells intermediates: up to five fewer full-size
+  copies at the peak (32,701 cells x 6,942 genes: 13.5 -> 8.5 GB), with identical results.
+- {func}`scviva.tl.harreman.hs.calculate_module_scores` builds its graph operators once per call
+  instead of once per module, as CSR: 1M cells 96 s -> 17 s, 952k-bead Slide-seq colon
+  879 s -> 75 s. Scores and loadings are unchanged.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` builds the graph faster and takes `n_jobs=` for
+  the neighbor search: the weights and their non-redundant form are built with sparse algebra,
+  the non-redundant form is computed once per graph, and the per-sample graph no longer goes
+  through `lil_matrix`. At 1M cells (k=30) graph construction takes 16 s instead of 23 s; the
+  graph is unchanged.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` with `distances_obsp_key=` (a precomputed
+  graph, e.g. from `sc.pp.neighbors`) and `sample_key=` no longer densifies each sample's block
+  of the distance matrix (memory grew with the square of the sample size); the graph is the same.
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, architecture, FAQ),
   Reference (API, models) and Project, with a new citation page, following
@@ -94,6 +127,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, only the number of genes was compared, so different or reordered genes with the same
   count were silently mismatched. A subset is not accepted, because the CondSCVI decoder
   normalizes expression over all of its genes.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph`: cells at identical coordinates (zero
+  distance) are now neighbors, as in Hotspot. Before, the zero distances were dropped while
+  building the weights (and the per-sample graph), so coincident cells got no edge. Results
+  change only for data with coincident cells: in a 952k-bead Slide-seq colon dataset one such
+  pair moved autocorrelation Z by at most 0.006 for the 40 genes expressed in the two beads and
+  by at most 8e-5 for all other genes; significant genes and modules were unchanged.
 - `ResolVI.setup_anndata(..., prepare_data=True)` now stores each cell's true k nearest spatial
   neighbors in `obsm["index_neighbor"]`, with squared Euclidean distances in
   `obsm["distance_neighbor"]`. Before, the scanpy distance graph was squared with `**`, which on
