@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HarremanAnalysis.compute_cell_communication(mode="cell_type")` no longer fails with a
   `KeyError` under pandas 3 when `setup()` was given a `sample_key`. The cell types of each
   sample were selected from a Series by position with `[]`, which pandas 3 treats as labels.
+- Hotspot `compute_local_correlation` and `compute_local_autocorrelation` no longer crash or return
+  zeros on large inputs on CPU. With the CSR weights introduced in the previous change, torch's CPU
+  sparse CSR x dense product fails once its output exceeds 2**31 - 1 elements: it segfaults, or
+  returns zeros for every row past that point. Pairwise local correlation reaches this at about
+  2,150 genes for 1 million cells; a 952,000-bead Slide-seq colon section with 2,868 genes
+  segfaulted. On CPU, these products are now split over output columns, so each piece stays under the
+  limit. Results are unchanged. CUDA was not affected.
 - `SpatialStereoscope.from_rna_model` accepts spatial data whose genes are a subset of the genes
   of the reference `RNAStereoscope` model, in any order: the gene-specific parameters of the
   reference are matched by gene name. Before, the parameters were used as they were, so a subset
