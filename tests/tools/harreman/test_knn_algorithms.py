@@ -25,6 +25,11 @@ def _neighbour_sets(w):
     return [set(w.indices[w.indptr[i] : w.indptr[i + 1]]) for i in range(w.shape[0])]
 
 
+def _off_diagonal(d):
+    d = sp.coo_matrix(d)
+    return d.data[d.row != d.col]
+
+
 def test_auto_2d_is_the_ball_tree_graph():
     a = _adata(d=2)
     knn.compute_knn_graph(a, compute_neighbors_on_key="emb", n_neighbors=8, use_gpu=False)
@@ -41,9 +46,11 @@ def test_auto_latent_matches_exact_tree_neighbours():
         b, compute_neighbors_on_key="emb", n_neighbors=15, use_gpu=False, algorithm="ball_tree"
     )
     assert _neighbour_sets(a.obsp["weights"]) == _neighbour_sets(b.obsp["weights"])
+    # Off-diagonal only: the stored self-distance is exactly 0 for the tree but can be a
+    # rounding-level positive value for brute force (|x|^2 - 2 x.x + |x|^2, BLAS-dependent).
     np.testing.assert_allclose(
-        np.sort(sp.csr_matrix(a.obsp["distances"]).data),
-        np.sort(sp.csr_matrix(b.obsp["distances"]).data),
+        np.sort(_off_diagonal(a.obsp["distances"])),
+        np.sort(_off_diagonal(b.obsp["distances"])),
         rtol=1e-6,
     )
 
