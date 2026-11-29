@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Harreman: {func}`scviva.tl.harreman.tl.compute_cell_communication`,
+  {func}`scviva.tl.harreman.tl.compute_ct_cell_communication`, `HarremanAnalysis.filter_genes`
+  and `HarremanAnalysis.compute_cell_communication` accept `umi_counts_obs_key`, as
+  `compute_local_autocorrelation` already did, to use the full per-cell library size (e.g.
+  `"total_counts"`) in the `danb`, `normal` and `bernoulli` models. The default is unchanged:
+  the library size is the per-cell sum over the analysed genes, i.e. the gene-pair genes in
+  cell-cell communication and the selected genes in Hotspot when `genes`, `use_metabolic_genes`
+  or `database_varm_key` is set (as in `apply_gene_filtering(autocorrelation_filt=True)`).
+  Because that sum covers only those genes, a `UserWarning` now points to `umi_counts_obs_key`
+  whenever it enters a model: Hotspot on a restricted gene set, the parametric CCC test, and the
+  centered permutation test (`center_counts_for_np_test=True`). Results are unchanged unless the
+  key is passed.
+
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, architecture, FAQ),
   Reference (API, models) and Project, with a new citation page, following

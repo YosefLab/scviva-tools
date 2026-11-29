@@ -335,6 +335,7 @@ class HarremanAnalysis:
         expression_filt: bool = False,
         de_filt: bool = False,
         device: str | None = None,
+        umi_counts_obs_key: str | None = None,
         verbose: bool = False,
     ) -> None:
         """Filter genes before gene pair computation.
@@ -355,6 +356,11 @@ class HarremanAnalysis:
             Keep only genes differentially expressed between cell types.
         device
             PyTorch device string. ``None`` uses auto-selection.
+        umi_counts_obs_key
+            Column of ``adata.obs`` with the per-cell library size used by the
+            expression model of the autocorrelation filter (e.g. ``"total_counts"``).
+            ``None`` (default) uses the per-cell sum over the database genes only, as
+            before; a warning is emitted.
         verbose
             Print progress.
         """
@@ -369,7 +375,7 @@ class HarremanAnalysis:
             autocorrelation_filt=autocorrelation_filt,
             expression_filt=expression_filt,
             de_filt=de_filt,
-            umi_counts_obs_key=None,
+            umi_counts_obs_key=umi_counts_obs_key,
             device=device if device is not None else "auto",
             verbose=verbose,
         )
@@ -420,6 +426,7 @@ class HarremanAnalysis:
         layer_key_p_test: str | None = None,
         layer_key_np_test: str | None = None,
         device: str | None = None,
+        umi_counts_obs_key: str | None = None,
         verbose: bool = False,
     ) -> None:
         """Compute ligand-receptor / metabolite CCC scores.
@@ -450,6 +457,11 @@ class HarremanAnalysis:
             ``layer_key_p_test`` to use separate layers (e.g. raw counts vs log-norm).
         device
             PyTorch device string. ``None`` uses the underlying default.
+        umi_counts_obs_key
+            Column of ``adata.obs`` with the per-cell library size used by the
+            expression model (e.g. ``"total_counts"``). ``None`` (default) uses the
+            per-cell sum over the gene-pair genes only, as before; a warning is emitted
+            when that sum enters the parametric test or centering.
         verbose
             Print progress.
         """
@@ -474,6 +486,7 @@ class HarremanAnalysis:
             "mean": mean,
             "device": device,
             "verbose": verbose,
+            "umi_counts_obs_key": umi_counts_obs_key,
         }
         if mode == "cell_type":
             _compute_ct_cell_communication(

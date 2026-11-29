@@ -57,6 +57,40 @@ def counts_from_anndata_for_genes(adata, genes, layer_key=None, dense=False, cel
     return counts[gene_idx]
 
 
+_LIBRARY_SIZE_OBS_KEYS = ("total_counts", "n_counts", "nCount_RNA", "nCount_Spatial")
+
+
+def library_size_from_obs(adata, umi_counts_obs_key, cells=None):
+    """Per-cell library size from ``adata.obs[umi_counts_obs_key]`` as float64.
+
+    *cells* (obs names) restricts the output to those cells, in that order.
+    """
+    num_umi = adata.obs[umi_counts_obs_key]
+    if cells is not None:
+        num_umi = num_umi.loc[np.asarray(cells)]
+    return np.asarray(num_umi, dtype=np.float64)
+
+
+def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
+    """Warn that ``num_umi`` is the sum over a restricted set of analysed genes.
+
+    Called when the analysed genes are a subset and no ``umi_counts_obs_key`` was given.
+    The results are unchanged; the warning points to ``umi_counts_obs_key`` for the full
+    library size, naming a usual library-size column of ``adata.obs`` if there is one.
+    """
+    import warnings
+
+    msg = (
+        f"{context}: the library size (num_umi) used by the expression model is the sum "
+        f"over the {genes_desc} only, not the full library size of each cell. "
+        "With a small or composition-skewed gene set this can bias the danb/normal/"
+        "bernoulli models. Pass `umi_counts_obs_key` to use the full library size"
+    )
+    key = next((k for k in _LIBRARY_SIZE_OBS_KEYS if k in adata.obs), None)
+    msg += f" (e.g. umi_counts_obs_key={key!r})." if key is not None else "."
+    warnings.warn(msg, UserWarning, stacklevel=stacklevel)
+
+
 def setup_anndata(
     input_adata: anndata.AnnData,
     cell_types: list,
