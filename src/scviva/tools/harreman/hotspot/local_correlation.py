@@ -12,7 +12,7 @@ from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_
 from scviva.tools.harreman.tools.knn import make_weights_non_redundant
 from scviva.utils import resolve_device, stats_dtype
 
-from .local_autocorrelation import _to_torch_csr, standardize_counts
+from .local_autocorrelation import _spmm, _to_torch_csr, standardize_counts
 
 
 def compute_local_correlation(
@@ -102,8 +102,8 @@ def compute_local_correlation(
     weights_t = _to_torch_csr(weights.T.tocsr(), dtype, device)
     weights = _to_torch_csr(weights, dtype, device)
 
-    WXt = weights @ counts.T  # (cells x genes)
-    WtXt = weights_t @ counts.T  # (cells x genes)
+    WXt = _spmm(weights, counts.T)  # (cells x genes)
+    WtXt = _spmm(weights_t, counts.T)  # (cells x genes)
     lcs = torch.matmul(counts, WXt)
     lcs = lcs + lcs.T
 
@@ -179,8 +179,8 @@ def compute_pairwise_correlation_results(
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
 
-            WXt_perm = torch.sparse.mm(weights, counts[:, idx].T)
-            WtXt_perm = torch.sparse.mm(weights_t, counts[:, idx].T)
+            WXt_perm = _spmm(weights, counts[:, idx].T)
+            WtXt_perm = _spmm(weights_t, counts[:, idx].T)
             lcs_perm = torch.matmul(counts, WXt_perm) + torch.matmul(counts, WtXt_perm)
 
             perm_array[:, :, i] = lcs_perm.half()
