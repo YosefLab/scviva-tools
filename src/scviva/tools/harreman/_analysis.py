@@ -714,6 +714,7 @@ class HarremanHotspotAccessor:
     compute_local_correlation = adata_delegate(_HS, "compute_local_correlation")
     create_modules = adata_delegate(_HS, "create_modules")
     calculate_module_scores = adata_delegate(_HS, "calculate_module_scores")
+    group_modules_by_correlation = adata_delegate(_HS, "group_modules_by_correlation")
     calculate_super_module_scores = adata_delegate(_HS, "calculate_super_module_scores")
     compute_top_scoring_modules = adata_delegate(_HS, "compute_top_scoring_modules")
     integrate_vision_hotspot_results = adata_delegate(

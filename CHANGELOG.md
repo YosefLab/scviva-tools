@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Harreman: `hotspot.group_modules_by_correlation` (`HarremanAnalysis.hs.group_modules_by_correlation`)
+  groups Hotspot modules into super-modules from the correlation of their module scores. Like
+  `create_modules` one level up, it clusters the modules hierarchically on `1 - r` (average
+  linkage by default; `"single"` and `"complete"` are available) and cuts the tree at
+  `threshold` (default 0.5). It returns a `{super-module: [modules]}` dictionary that can be
+  passed to `calculate_super_module_scores`, replacing a hand-written one. The ResolVI tutorial
+  uses it to group its Hotspot modules and runs the VISION and cell-cell communication
+  integration on the super-modules.
+
 ## [0.1.9]
 
 ### Added
