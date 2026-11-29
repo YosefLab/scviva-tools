@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `de_filt` are all `False`). Before, the call returned without filtering any gene and
   without saying so. The defaults are unchanged.
 - `hotspot`'s `compute_local_autocorrelation` now uses blocks to save GPU memory
+- Harreman cell-type-aware cell communication is faster, with unchanged outputs.
+  `compute_gene_pairs` and `compute_ct_cell_communication` looked up gene pairs and genes in
+  Python lists once per gene pair and cell-type pair; they now use dictionaries and sets.
+  `compute_max_cs` reduces once per distinct gene and complex, and per-pair weight slices and
+  squared counts are computed once. On 857 cells, 10 cell types: 125 s → 10 s; 20 types:
+  518 s → 36 s. Outputs are bit-identical.
+- `compute_ct_cell_communication` computes scores, second moments and permutations on each
+  cell-type pair's own block of the spatial graph (sender cells × receiver cells) instead of on
+  all cells. Results agree to round-off (Z within 2e-11), with identical significance calls and
+  permutation p-values. On 500,000 cells and 20 cell types: 4.7 h and 250 GB → 19 min and 56 GB
+  on CPU; on GPU, out of memory on a 94 GB H100 → 41 s.
 
 ### Fixed
 
@@ -33,6 +44,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HarremanAnalysis.compute_cell_communication(mode="cell_type")` no longer fails with a
   `KeyError` under pandas 3 when `setup()` was given a `sample_key`. The cell types of each
   sample were selected from a Series by position with `[]`, which pandas 3 treats as labels.
+- The parametric test of Harreman's `compute_ct_cell_communication` is calibrated with `fix_ct`.
+  The second moment used gene a at the receiver cell and only the diagonal of the conditional
+  variance; it is now the full conditional variance sum_j (sum_i w_ij x_a,i)^2. The null also
+  uses the exact permutation mean and variance of the score (gene b permuted within the receiver
+  cell type), and metabolite scores include the covariances between their gene pairs. Before,
+  with spatially autocorrelated genes the false-positive rate at alpha = 0.05 was 0.11–0.27, and
+  for genes not expressed in the receiver cell type Z was the raw score (false-positive rate
+  about 0.5); with `model="bernoulli"`, 90% of the tests on an 857-cell dataset were called
+  significant. Without `fix_ct`, metabolite results were mildly anti-conservative for
+  co-expressed genes (up to 0.09) and are corrected the same way. Parametric Z-scores, p-values
+  and FDRs of the cell-type-aware test should be recomputed. Scores and second moments are now
+  stored in float64 (they were rounded to float32; Z moves by less than 1e-6). The
+  non-parametric test is unchanged. Known limitation: without `fix_ct`, `model="bernoulli"` is
+  conservative for genes absent from the sender cell type. The docstrings now recommend the
+  non-parametric test for sparse genes or small regions.
+- `compute_ct_cell_communication` no longer fails with `ValueError: Length of values ... does
+  not match length of index` when cell-type pairs test different gene pairs (per-cell-type gene
+  filtering), and no longer attaches results to the wrong rows when `subset_gene_pairs` is in a
+  different order from `uns["gene_pairs"]`. Metabolites are reported only where one of their gene
+  pairs is tested, and the BH FDR is computed over tested entries only.
+- `compute_ct_interacting_cell_scores` no longer drops gene pairs that involve a complex (37% of
+  the significant pairs in our test data): complexes were lists in `uns` but tuples in the list
+  of significant pairs, so they never matched. Existing scores are unchanged; the complex pairs
+  are added.
+- `check_analytic_null=True` with `test="non-parametric"` raised `UnboundLocalError` in
+  `compute_cell_communication`, `compute_ct_cell_communication` and
+  `compute_interacting_cell_scores`. It now raises a `ValueError` saying that it needs
+  `test="both"`, and warns with `test="parametric"`, where it has no effect.
+- `fix_gp=True` with the parametric test now raises (`test="parametric"`) or warns
+  (`test="both"`), and `select_significant_interactions(ct_aware=True, test="parametric")` raises
+  on `fix_gp` results: under the label-shuffle null of `fix_gp`, the parametric mean and variance
+  are wrong (false-positive rate up to 0.3). Use the non-parametric test with `fix_gp`.
 - Hotspot `compute_local_correlation` and `compute_local_autocorrelation` no longer crash or return
   zeros on large inputs on CPU. With the CSR weights introduced in the previous change, torch's CPU
   sparse CSR x dense product fails once its output exceeds 2**31 - 1 elements: it segfaults, or

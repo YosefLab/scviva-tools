@@ -15,6 +15,8 @@ from statsmodels.stats.multitest import multipletests
 
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
 
+from ._stats import _pair_key
+
 
 def apply_gene_filtering(
     adata: AnnData,
@@ -423,6 +425,10 @@ def compute_gene_pairs(
     gene_pairs = []
     ct_pairs = []
     gene_pairs_per_ct_pair = {} if ct_specific else None
+    # Sets beside the lists above, for membership tests in constant time; the lists keep the order.
+    gene_pair_keys = set()
+    ct_pairs_seen = set()
+    filtered_genes_ct_sets = {ct: set(ct_genes) for ct, ct_genes in filtered_genes_ct.items()}
 
     if adata.uns["database"] == "both":
         metabolites_set = set(adata.uns["metabolite_database"].Metabolite)
@@ -514,22 +520,24 @@ def compute_gene_pairs(
             gene_pairs_per_metabolite[metabolite]["gene_pair"].append((var1, var2))
             gene_pairs_per_metabolite[metabolite]["gene_type"].append((type1, type2))
 
-            if (var1, var2) not in gene_pairs:
+            if _pair_key((var1, var2)) not in gene_pair_keys:
+                gene_pair_keys.add(_pair_key((var1, var2)))
                 gene_pairs.append((var1, var2))
                 if ct_specific:
                     for ct1, ct2 in cell_type_pairs:
                         in_ct1 = (
-                            var1 in filtered_genes_ct[ct1]
+                            var1 in filtered_genes_ct_sets[ct1]
                             if isinstance(var1, str)
-                            else any(v in filtered_genes_ct[ct1] for v in var1)
+                            else any(v in filtered_genes_ct_sets[ct1] for v in var1)
                         )
                         in_ct2 = (
-                            var2 in filtered_genes_ct[ct2]
+                            var2 in filtered_genes_ct_sets[ct2]
                             if isinstance(var2, str)
-                            else any(v in filtered_genes_ct[ct2] for v in var2)
+                            else any(v in filtered_genes_ct_sets[ct2] for v in var2)
                         )
                         if in_ct1 and in_ct2:
-                            if (ct1, ct2) not in ct_pairs:
+                            if (ct1, ct2) not in ct_pairs_seen:
+                                ct_pairs_seen.add((ct1, ct2))
                                 ct_pairs.append((ct1, ct2))
                             gene_pairs_per_ct_pair.setdefault((ct1, ct2), []).append((var1, var2))
 

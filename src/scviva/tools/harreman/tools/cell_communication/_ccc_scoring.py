@@ -16,7 +16,18 @@ from scviva.tools.harreman.tools.knn import make_weights_non_redundant
 from scviva.utils import resolve_device, stats_dtype
 
 from ._metabolite_scoring import compute_metabolite_cs
-from ._stats import compute_max_cs, flatten, z_to_pval_fdr
+from ._stats import (
+    FIX_GP_PARAMETRIC_MESSAGE,
+    _first_index_by_key,
+    _gene_index_lookup,
+    _pair_key,
+    _pair_key_set,
+    _pair_position,
+    check_analytic_null_option,
+    compute_max_cs,
+    flatten,
+    z_to_pval_fdr,
+)
 
 
 def compute_cell_communication(
@@ -104,6 +115,8 @@ def compute_cell_communication(
     if mean not in ["algebraic", "geometric"]:
         raise ValueError('The "mean" variable should be one of ["algebraic", "geometric"].')
 
+    check_analytic_null_option(check_analytic_null, test)
+
     adata.uns["layer_key_p_test"] = layer_key_p_test
     adata.uns["layer_key_np_test"] = layer_key_np_test
     adata.uns["model"] = model
@@ -176,18 +189,11 @@ def run_cell_communication_analysis(
     adata.uns["cells"] = cells
 
     # Map gene_pairs to index
+    index_of = _gene_index_lookup(genes)
     gene_pairs_ind = []
     for pair in gene_pairs:
-        idx1 = (
-            [genes.index(g) for g in pair[0]]
-            if isinstance(pair[0], list)
-            else genes.index(pair[0])
-        )
-        idx2 = (
-            [genes.index(g) for g in pair[1]]
-            if isinstance(pair[1], list)
-            else genes.index(pair[1])
-        )
+        idx1 = [index_of(g) for g in pair[0]] if isinstance(pair[0], list) else index_of(pair[0])
+        idx2 = [index_of(g) for g in pair[1]] if isinstance(pair[1], list) else index_of(pair[1])
         gene_pairs_ind.append((idx1, idx2))
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
 
@@ -246,11 +252,12 @@ def run_cell_communication_analysis(
         lr_mask = metabolite_gene_pair_df["metabolite"].isin(LR_df["metabolite"])
         metabolite_gene_pair_df.loc[lr_mask, "metabolite"] = LR_df["pathway_name"]
 
+    gene_pair_position = _first_index_by_key(gene_pairs)
     gene_pair_dict = {}
     for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
         idxs = (
             group["gene_pair"]
-            .apply(lambda gp: gene_pairs.index(gp) if gp in gene_pairs else None)
+            .apply(lambda gp: _pair_position(gene_pair_position, gp))
             .dropna()
             .tolist()
         )
@@ -355,8 +362,9 @@ def run_cell_communication_analysis(
             for a, b in gene_pairs
         ]
         lc_zs = pd.DataFrame(np.zeros((len(genes_), len(genes_))), index=genes_, columns=genes_)
+        gene_index_of = _gene_index_lookup(genes_)
         for i, (g1, g2) in enumerate(gene_pairs_):
-            lc_zs.iloc[genes_.index(g1), genes_.index(g2)] = Z_gp_np[i]
+            lc_zs.iloc[gene_index_of(g1), gene_index_of(g2)] = Z_gp_np[i]
         # Force diagonal to 0 and symmetrize
         lc_zs_arr = lc_zs.to_numpy(copy=True)
         np.fill_diagonal(lc_zs_arr, 0)
@@ -558,6 +566,10 @@ def select_significant_interactions(
         Determines which statistical columns to use:
         - Parametric: ``Z_FDR`` / ``Z_pval``, ``C_p``
         - Non-parametric: ``FDR_np`` / ``pval_np``, ``C_np``
+        For sparse genes or small regions (few neighbouring cells between two cell types), prefer
+        "non-parametric" (the results must have been computed with ``test="non-parametric"`` or
+        ``"both"``): the parametric p-value is a normal approximation, and for sparse genes the
+        score distribution is skewed, so the parametric tail is anti-conservative.
     use_FDR : bool, default True
         If True, threshold significance using FDR values.
         If False, use raw p-values.
@@ -566,6 +578,9 @@ def select_significant_interactions(
     """
     ccc_key = "ct_ccc_results" if ct_aware else "ccc_results"
     sig_key = "FDR" if use_FDR else "pval"
+
+    if ct_aware and test == "parametric" and adata.uns.get("fix_gp", False):
+        raise ValueError(FIX_GP_PARAMETRIC_MESSAGE)
 
     if test == "parametric":
         FDR_values_gp = adata.uns[ccc_key]["cell_com_df_gp"][f"Z_{sig_key}"].values
@@ -689,6 +704,15 @@ def compute_interacting_cell_scores(
             '["both", "parametric", "non-parametric"].'
         )
 
+    # the analytic null is computed with the parametric statistics and checked in the permutations
+    tests_run = (test, compute_significance)
+    check_analytic_null_option(
+        check_analytic_null,
+        "non-parametric"
+        if "non-parametric" in tests_run
+        else ("parametric" if "parametric" in tests_run else "both"),
+    )
+
     sample_specific = "sample_key" in adata.uns
 
     layer_key_p_test = adata.uns.get("layer_key_p_test", None)
@@ -759,18 +783,21 @@ def compute_interacting_cell_scores(
     genes = adata.uns["genes"]
     gene_pairs_sig = []
     if gene_pairs:
+        # Keys of the pairs present in the table, in place of one equality scan per gene pair.
+        present_pair_keys = _pair_key_set(metabolite_gene_pair_df["gene_pair"])
         for g1, g2 in gene_pairs:
             g1 = tuple(g1) if isinstance(g1, list) else g1
             g2 = tuple(g2) if isinstance(g2, list) else g2
-            if not metabolite_gene_pair_df[metabolite_gene_pair_df["gene_pair"] == (g1, g2)].empty:
+            if _pair_key((g1, g2)) in present_pair_keys:
                 gene_pairs_sig.append((g1, g2))
 
     adata.uns["gene_pairs_sig"] = gene_pairs_sig
 
+    index_of = _gene_index_lookup(genes)
     gene_pairs_sig_ind = []
     for g1, g2 in gene_pairs_sig:
-        idx1 = tuple([genes.index(g) for g in g1]) if isinstance(g1, tuple) else genes.index(g1)
-        idx2 = tuple([genes.index(g) for g in g2]) if isinstance(g2, tuple) else genes.index(g2)
+        idx1 = tuple([index_of(g) for g in g1]) if isinstance(g1, tuple) else index_of(g1)
+        idx2 = tuple([index_of(g) for g in g2]) if isinstance(g2, tuple) else index_of(g2)
         gene_pairs_sig_ind.append((idx1, idx2))
 
     adata.uns["gene_pairs_sig_ind"] = gene_pairs_sig_ind
@@ -790,11 +817,12 @@ def compute_interacting_cell_scores(
         device=device,
     )
 
+    gene_pair_sig_position = _first_index_by_key(gene_pairs_sig)
     gene_pair_dict = {}
     for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
         idxs = (
             group["gene_pair"]
-            .apply(lambda gp: gene_pairs_sig.index(gp) if gp in gene_pairs_sig else None)
+            .apply(lambda gp: _pair_position(gene_pair_sig_position, gp))
             .dropna()
             .tolist()
         )
