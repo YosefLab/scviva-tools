@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `algorithm` (`"ball_tree"`, `"kd_tree"`, `"brute"`) raised `TypeError: ... unexpected keyword
   argument 'algorithm'` (`sklearn.neighbors.radius_neighbors_graph` has no such argument). The
   radius graph now uses `NearestNeighbors(radius=..., algorithm=...)`; `"auto"` is unchanged.
+- Parametric `compute_interacting_cell_scores`: homomeric pairs (the same gene or complex on both
+  sides) took the second moment of the whole graph (`Wtot2`) as their per-cell second moment, so
+  their per-cell Z was about 0 and never significant (SD 0.01 on null data). They now use the
+  cell's own second moment, like the other pairs (SD 1.0 on null data). Complexes, which are tuples
+  there, were not recognised as homomeric (SD 0.5). Homomeric complexes are also recognised
+  regardless of gene order when the scores are halved. `compute_cell_communication` results are
+  unchanged.
 
 ## [0.1.9]
 

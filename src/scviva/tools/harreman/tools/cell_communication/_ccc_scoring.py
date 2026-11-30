@@ -127,6 +127,26 @@ def warn_library_size(
         )
 
 
+def _is_homomeric(g1, g2) -> bool:
+    """Whether both sides of a gene pair are the same gene or the same complex.
+
+    Sides are genes (names or indices) or complexes (lists or tuples of them); complexes
+    match regardless of order, as both sides then average the same genes.
+    """
+    if isinstance(g1, (list, tuple)) and isinstance(g2, (list, tuple)):
+        return sorted(g1) == sorted(g2)
+    if isinstance(g1, (list, tuple)) or isinstance(g2, (list, tuple)):
+        return False
+    return g1 == g2
+
+
+def _homomeric_mask(gene_pairs, device) -> torch.Tensor:
+    """Boolean tensor marking the homomeric pairs (:func:`_is_homomeric`)."""
+    return torch.tensor(
+        [_is_homomeric(g1, g2) for g1, g2 in gene_pairs], dtype=torch.bool, device=device
+    )
+
+
 def _standardize(adata, counts, model, num_umi, sample_specific):
     """Standardize ``counts`` (rows x cells) with the expression ``model``, in place.
 
@@ -456,7 +476,7 @@ def run_cell_communication_analysis(
         WX2t = torch.sparse.mm(weights, counts_2.T)
         WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
         cs_gp = (counts_1.T * WX2t).sum(0) + (counts_1.T * WtX2t).sum(0)
-        same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs], device=device)
+        same_gene_mask = _homomeric_mask(gene_pairs, device)
         cs_gp[same_gene_mask] = cs_gp[same_gene_mask] / 2
         adata.uns["ccc_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
 
@@ -530,7 +550,7 @@ def run_cell_communication_analysis(
             counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         n_cells = counts_1.shape[1]
-        same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs], device=device)
+        same_gene_mask = _homomeric_mask(gene_pairs, device)
 
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
@@ -972,7 +992,7 @@ def compute_interacting_cell_scores(
         WX2t = torch.sparse.mm(weights, counts_2.T)
         WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
         cs_gp = (counts_1.T * WX2t) + (counts_1.T * WtX2t)
-        same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs_sig], device=device)
+        same_gene_mask = _homomeric_mask(gene_pairs_sig, device)
         cs_gp[:, same_gene_mask] = cs_gp[:, same_gene_mask] / 2
         adata.uns["interacting_cell_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
 
@@ -1058,7 +1078,7 @@ def compute_interacting_cell_scores(
             counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         n_cells = counts_1.shape[1]
-        same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs_sig], device=device)
+        same_gene_mask = _homomeric_mask(gene_pairs_sig, device)
 
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
@@ -1242,23 +1262,22 @@ def compute_p_results(
     """
     device = Wtot2.device
 
-    # Convert indices
-    same_gene_mask = torch.tensor(
-        [
-            (isinstance(g1, int) and isinstance(g2, int) and g1 == g2)
-            or (isinstance(g1, list) and isinstance(g2, list) and sorted(g1) == sorted(g2))
-            for g1, g2 in gene_pairs_ind
-        ],
-        device=device,
-    )
+    same_gene_mask = _homomeric_mask(gene_pairs_ind, device)
     # Gene pairs are the last axis of the per-cell arrays.
     pair_axis = (slice(None), same_gene_mask) if interacting_cell_scores else same_gene_mask
 
-    # Unpack second moments
+    # Unpack second moments. Homomeric scores are halved (each edge counted once):
+    # - summed over cells, their null second moment is Wtot2;
+    # - per cell (x_i s_i / 2, s_i the neighbour sum), it is the cell's own s_i^2 / 4.
+    #   Wtot2 sums over all cells, so it made every per-cell Z about 0.
     EG2_a = eg2s_gp[0].clone()
     EG2_b = eg2s_gp[1].clone()
-    EG2_a[pair_axis] = Wtot2
-    EG2_b[pair_axis] = Wtot2
+    if interacting_cell_scores:
+        EG2_a[pair_axis] = EG2_a[pair_axis] / 4
+        EG2_b[pair_axis] = EG2_b[pair_axis] / 4
+    else:
+        EG2_a[pair_axis] = Wtot2
+        EG2_b[pair_axis] = Wtot2
 
     stdG_a = torch.sqrt(EG2_a)
     stdG_b = torch.sqrt(EG2_b)
