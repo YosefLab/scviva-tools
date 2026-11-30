@@ -7,7 +7,6 @@ import pandas as pd
 import scipy.sparse as sp
 import torch
 from anndata import AnnData
-from numba import njit
 from scipy.stats import norm
 from scvi.utils import dependencies
 from statsmodels.stats.multitest import multipletests
@@ -423,21 +422,6 @@ def _to_torch_csr(W, dtype, device):
         size=W.shape,
         device=device,
     )
-
-
-@njit
-def center_values(vals, mu, var):
-    """Center vals by mu and normalize by the square root of var element-wise."""
-    out = np.zeros_like(vals)
-
-    for i in range(len(vals)):
-        std = var[i] ** 0.5
-        if std == 0:
-            out[i] = 0
-        else:
-            out[i] = (vals[i] - mu[i]) / std
-
-    return out
 
 
 # Temporaries created while centering are bounded to about this many elements per chunk

@@ -44,7 +44,7 @@ def compute_local_correlation(
         Annotated data object (AnnData). Required keys in `adata.uns`:
         - 'gene_autocorrelation_results' (if `genes` is None)
         - 'layer_key': layer in `adata` to extract counts from
-        - 'model': statistical model to use for centering (e.g., 'DANB', 'normal')
+        - 'model': statistical model to use for centering (e.g., 'danb', 'normal')
         - 'umi_counts': per-cell UMI counts
         - optionally 'sample_key': key in `adata.obs` to use for per-sample normalization
     genes : list, optional

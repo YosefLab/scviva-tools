@@ -534,12 +534,6 @@ def compute_weights(
     i, j, data = i[non_diag_mask], j[non_diag_mask], distances.data[non_diag_mask]
     distances = sparse.COO(coords=[i, j], data=data, shape=distances.shape)
 
-    if not weighted_graph:
-        # Unweighted: convert all non-zero distances to 1
-        weights = sparse.COO(coords=[i, j], data=np.ones_like(data), shape=distances.shape)
-        adata.obsp["weights"] = weights.tocsr()
-        return
-
     # Weighted: Gaussian kernel
     n_cells = distances.shape[0]
     row_starts = np.searchsorted(i, np.arange(n_cells), side="left")

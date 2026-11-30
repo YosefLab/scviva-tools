@@ -359,7 +359,6 @@ def run_cell_communication_analysis(
         from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
         counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-        from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
         counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
 
@@ -464,7 +463,6 @@ def run_cell_communication_analysis(
             from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
             counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-            from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
             counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
 
@@ -930,7 +928,6 @@ def compute_interacting_cell_scores(
         from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
         counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-        from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
         counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
 
@@ -1041,7 +1038,6 @@ def compute_interacting_cell_scores(
             from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
             counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-            from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
             counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
 

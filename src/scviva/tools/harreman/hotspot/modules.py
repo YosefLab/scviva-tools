@@ -32,7 +32,7 @@ def calculate_module_scores(
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'DANB', 'normal')
+        - 'model': statistical model used to normalize expression (e.g., 'danb', 'normal')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules_dict': dictionary mapping module IDs (as strings) to lists of gene names
     device : torch.device, optional
@@ -126,7 +126,7 @@ def _smoothing_operators(adata, device):
 
 
 def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9, smoothing=None):
-    """counts_sub: row-subset of counts matrix with genes in the module.
+    """Smoothed, standardized expression of ``genes`` (genes x cells) used to score a module.
 
     ``adata`` must be the *full* (unsliced) object, not a gene-subset view:
     ``adata[:, genes].raw.X`` silently ignores the gene subset when
@@ -601,7 +601,7 @@ def calculate_super_module_scores(
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'DANB', 'normal')
+        - 'model': statistical model used to normalize expression (e.g., 'danb', 'normal')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules': dictionary mapping module IDs (as strings) to lists of gene names
     super_module_dict: dict
