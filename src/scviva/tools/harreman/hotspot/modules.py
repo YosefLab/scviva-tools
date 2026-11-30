@@ -31,6 +31,7 @@ def calculate_module_scores(
     ----------
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
+
         - 'layer_key': name of the layer from which to extract the expression matrix
         - 'model': statistical model used to normalize expression ('danb', 'normal',
           'bernoulli' or 'none')
@@ -594,6 +595,7 @@ def calculate_super_module_scores(
     ----------
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
+
         - 'layer_key': name of the layer from which to extract the expression matrix
         - 'model': statistical model used to normalize expression ('danb', 'normal',
           'bernoulli' or 'none')
