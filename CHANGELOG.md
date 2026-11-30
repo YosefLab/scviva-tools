@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `compute_knn_graph` / `compute_neighbors` with `neighborhood_radius` and an explicit
+  `algorithm` (`"ball_tree"`, `"kd_tree"`, `"brute"`) raised `TypeError: ... unexpected keyword
+  argument 'algorithm'` (`sklearn.neighbors.radius_neighbors_graph` has no such argument). The
+  radius graph now uses `NearestNeighbors(radius=..., algorithm=...)`; `"auto"` is unchanged.
+
 ## [0.1.9]
 
 ### Added

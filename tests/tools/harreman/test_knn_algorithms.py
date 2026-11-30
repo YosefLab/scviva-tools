@@ -173,3 +173,35 @@ def test_gpu_neighbors_returns_none_on_failure(monkeypatch, error):
     for name, mod in (("cupy", cupy), ("cuml", cuml), ("cuml.neighbors", cuml_neighbors)):
         monkeypatch.setitem(sys.modules, name, mod)
     assert knn._gpu_neighbors(np.zeros((5, 2)), n_neighbors=2) is None
+
+
+@pytest.mark.parametrize("algorithm", ["auto", "ball_tree", "kd_tree", "brute"])
+@pytest.mark.parametrize("sample_key", [None, "sample"])
+def test_radius_graph_with_each_algorithm(algorithm, sample_key):
+    # sklearn.neighbors.radius_neighbors_graph takes no `algorithm`: an explicit one raised
+    # a TypeError. Every method gives the exact radius graph, without self edges.
+    from sklearn.neighbors import radius_neighbors_graph
+
+    a = _adata(n_samples=2)
+    knn.compute_neighbors(
+        a,
+        compute_neighbors_on_key="emb",
+        neighborhood_radius=0.3,
+        sample_key=sample_key,
+        use_gpu=False,
+        algorithm=algorithm,
+    )
+    got = sp.csr_matrix(a.obsp["distances"])
+    if sample_key is None:
+        ref = radius_neighbors_graph(a.obsm["emb"], 0.3, mode="distance", include_self=False)
+    else:
+        ref = sp.block_diag(
+            [
+                radius_neighbors_graph(a.obsm["emb"][m], 0.3, mode="distance", include_self=False)
+                for m in (a.obs["sample"] == s for s in ["s0", "s1"])
+            ]
+        )
+    ref = sp.csr_matrix(ref)
+    assert got.nnz == ref.nnz > 0
+    assert got.diagonal().sum() == 0
+    np.testing.assert_allclose(got.toarray(), ref.toarray(), rtol=0, atol=1e-12)

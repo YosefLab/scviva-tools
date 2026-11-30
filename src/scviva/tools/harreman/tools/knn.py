@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from anndata import AnnData
 from scipy.sparse import csr_matrix, lil_matrix
-from sklearn.neighbors import NearestNeighbors, radius_neighbors_graph
+from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import normalize
 from tqdm import tqdm
 
@@ -401,15 +401,10 @@ def _cpu_neighbors(coords, n_neighbors, neighborhood_radius, algorithm, n_jobs, 
         nn = NearestNeighbors(n_neighbors=n_neighbors + 1, algorithm=method, n_jobs=n_jobs)
         return nn.fit(coords).kneighbors_graph(coords, mode="distance")
     if neighborhood_radius is not None:
-        extra = {} if algorithm == "auto" else {"algorithm": algorithm}
-        return radius_neighbors_graph(
-            coords,
-            radius=neighborhood_radius,
-            mode="distance",
-            include_self=False,
-            n_jobs=n_jobs,
-            **extra,
-        )
+        # The estimator, not sklearn.neighbors.radius_neighbors_graph, which takes no
+        # `algorithm`; querying with X=None leaves each cell out of its own neighbours.
+        nn = NearestNeighbors(radius=neighborhood_radius, algorithm=algorithm, n_jobs=n_jobs)
+        return nn.fit(coords).radius_neighbors_graph(None, mode="distance")
     raise ValueError("Either n_neighbors or neighborhood_radius must be specified.")
 
 
