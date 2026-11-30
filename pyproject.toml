@@ -155,6 +155,7 @@ exclude = [
   "dist",
   "docs/tutorials",
   "node_modules",
+  "scripts/harreman/build_harremandb.ipynb",
   "venv",
 ]
 format.indent-style = "space"

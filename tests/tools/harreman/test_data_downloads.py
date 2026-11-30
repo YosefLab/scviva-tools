@@ -218,10 +218,10 @@ def test_extract_transporter_info_fetches_reachable_files_with_hash(monkeypatch,
     ]
     assert calls == [
         {
-            "url": f"{BASE_URL}/HarremanDB/{fname}",
+            "url": f"{BASE_URL}/HarremanDB/v2/{fname}",
             "known_hash": HARREMAN_DB_HASHES[fname],
             "fname": fname,
-            "path": "/cache/scvi_harreman",
+            "path": "/cache/scvi_harreman/HarremanDB/v2",
             "progressbar": False,
         }
         for fname in expected_fnames

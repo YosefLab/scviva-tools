@@ -14,7 +14,8 @@ IMPORT_METAB_KEY = "IMPORT"
 EXPORT_METAB_KEY = "EXPORT"
 BOTH_METAB_KEY = "IMPORT_EXPORT"
 CELLCHAT_DB_DIR = "CellChatDB"
-HARREMAN_DB_DIR = "HarremanDB"
+# Versioned remote folder: earlier releases keep loading the files under HarremanDB/.
+HARREMAN_DB_DIR = "HarremanDB/v2"
 IMPORT_GENES_COL = "Import_genes"
 EXPORT_GENES_COL = "Export_genes"
 EMPTY_GENES = "-"
@@ -170,7 +171,8 @@ def extract_transporter_info(
     if var_names is None:
         var_names = adata.var_names
     var_set = set(var_names)  # see the note in extract_lr_pairs
-    cache = pooch.os_cache("scvi_harreman")
+    # Separate cache subfolder so files from different database versions never collide.
+    cache = f"{pooch.os_cache('scvi_harreman')}/{HARREMAN_DB_DIR}"
 
     filenames = {
         "extracellular": pooch.retrieve(
