@@ -76,7 +76,9 @@ class HarremanAnalysis:
         Optional trained scvi spatial model (RESOLVI, SCVIVA, DestVI).
 
         - DestVI: calls ``model.get_proportions()`` and attaches each cell-type
-          proportion-weighted count matrix as ``adata.layers[cell_type]``.
+          proportion-weighted count matrix as ``adata.layers[cell_type]``. These layers are
+          for your own use: no step of this class reads them. Cell-type-aware communication
+          (``mode="cell_type"``) uses the labels in ``cell_type_key``.
         - RESOLVI: calls ``model.get_normalized_expression()`` and attaches as
           ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``). When
           ``layer_key`` is ``None`` this layer becomes the default layer of
@@ -131,7 +133,8 @@ class HarremanAnalysis:
     >>> ha.select_significant_interactions()
     >>> results = ha.results
 
-    With DestVI model:
+    With DestVI model (the proportion-weighted layers are attached; cell-type-aware
+    communication itself uses ``cell_type_key``):
 
     >>> ha = HarremanAnalysis(adata, model=destvi_model)
     >>> ha.setup(compute_neighbors_on_key="spatial", cell_type_key="cell_type")
@@ -695,8 +698,9 @@ class HarremanAnalysis:
         use_fdr
             Use FDR or raw p-values.
         ct_aware
-            Whether to filter cell-type-aware results. Defaults to ``True`` when
-            a cell type key was registered.
+            Whether to filter the cell-type-aware results. ``None`` (default) follows the
+            ``mode`` of the last :meth:`compute_cell_communication` call (``True`` for
+            ``mode="cell_type"``).
 
         Raises
         ------

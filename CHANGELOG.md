@@ -45,8 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - {func}`scviva.tl.harreman.tl.compute_knn_graph` builds the graph faster and takes `n_jobs=` for
   the neighbor search: the weights and their non-redundant form are built with sparse algebra,
   the non-redundant form is computed once per graph, and the per-sample graph no longer goes
-  through `lil_matrix`. At 1M cells (k=30) graph construction takes 16 s instead of 23 s; the
-  graph is unchanged.
+  through `lil_matrix`. At 1M cells (k=30) graph construction takes 16 s instead of 23 s; these
+  changes leave the graph unchanged (cells at identical coordinates are now connected, see
+  Fixed).
 - {func}`scviva.tl.harreman.tl.compute_knn_graph` with `distances_obsp_key=` (a precomputed
   graph, e.g. from `sc.pp.neighbors`) and `sample_key=` no longer densifies each sample's block
   of the distance matrix (memory grew with the square of the sample size); the graph is the same.
@@ -60,17 +61,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enabled, which is the default (`feature_elimination`, `autocorrelation_filt`, `expression_filt`
   and `de_filt` are all `False`). Before, the call returned without filtering any gene and
   without saying so. The defaults are unchanged.
-- `hotspot`'s `compute_local_autocorrelation` now uses blocks to save GPU memory
-- Harreman cell-type-aware cell communication is faster, with unchanged outputs.
+- {func}`scviva.tl.harreman.hs.compute_local_autocorrelation` and
+  {func}`scviva.tl.harreman.hs.compute_local_correlation` store the spatial weights as CSR and
+  compute the autocorrelation over blocks of genes, which bounds GPU memory.
+- Harreman cell-type-aware cell communication is faster.
   `compute_gene_pairs` and `compute_ct_cell_communication` looked up gene pairs and genes in
   Python lists once per gene pair and cell-type pair; they now use dictionaries and sets.
   `compute_max_cs` reduces once per distinct gene and complex, and per-pair weight slices and
   squared counts are computed once. On 857 cells, 10 cell types: 125 s → 10 s; 20 types:
-  518 s → 36 s. Outputs are bit-identical.
+  518 s → 36 s. These changes alone leave the outputs bit-identical; the parametric test
+  itself changed (calibrated `fix_ct` second moment, see Fixed).
 - `compute_ct_cell_communication` computes scores, second moments and permutations on each
   cell-type pair's own block of the spatial graph (sender cells × receiver cells) instead of on
-  all cells. Results agree to round-off (Z within 2e-11), with identical significance calls and
-  permutation p-values. On 500,000 cells and 20 cell types: 4.7 h and 250 GB → 19 min and 56 GB
+  all cells. Compared with scoring on all cells, results agree to round-off (Z within 2e-11),
+  with identical significance calls and permutation p-values. On 500,000 cells and 20 cell types: 4.7 h and 250 GB → 19 min and 56 GB
   on CPU; on GPU, out of memory on a 94 GB H100 → 41 s.
 - Harreman: {func}`scviva.tl.harreman.tl.compute_cell_communication`,
   {func}`scviva.tl.harreman.tl.compute_ct_cell_communication`, `HarremanAnalysis.filter_genes`
@@ -84,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whenever it enters a model: Hotspot on a restricted gene set, the parametric CCC test, and the
   centered permutation test (`center_counts_for_np_test=True`). Results are unchanged unless the
   key is passed.
+- `HarremanAnalysis.setup(spot_diameter=...)` is deprecated and has no effect (it warns): the
+  value was stored but never used. A spot diameter is only used by `setup_deconv_adata`.
 
 ### Fixed
 
@@ -128,7 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `fix_gp` results: under the label-shuffle null of `fix_gp`, the parametric mean and variance
   are wrong (false-positive rate up to 0.3). Use the non-parametric test with `fix_gp`.
 - Hotspot `compute_local_correlation` and `compute_local_autocorrelation` no longer crash or return
-  zeros on large inputs on CPU. With the CSR weights introduced in the previous change, torch's CPU
+  zeros on large inputs on CPU. With the CSR weights (see Changed), torch's CPU
   sparse CSR x dense product fails once its output exceeds 2**31 - 1 elements: it segfaults, or
   returns zeros for every row past that point. Pairwise local correlation reaches this at about
   2,150 genes for 1 million cells; a 952,000-bead Slide-seq colon section with 2,868 genes
@@ -213,6 +219,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer log-transformed for this comparison, which does not change the rank-based test.
   `scviva.tools.vision.rank_genes_groups` has a new argument `log_transformed` (default `True`)
   that selects this; gene-level differential expression is unchanged.
+- `compute_interacting_cell_scores(check_analytic_null=True)` failed with an `IndexError` on
+  every call: the analytic null of the per-cell scores used the gene-pair Z function. It now uses
+  the per-cell one, as the parametric branch does.
+- `HarremanAnalysis.compute_interacting_cell_scores(mode="cell_type")` silently ignored
+  `n_permutations` and `seed`; the cell-type-aware scores have no permutation step. Passing
+  them now warns. In standard mode the defaults are unchanged (1000 and 42).
 
 ## [0.1.8] - 2026-10-28
 
