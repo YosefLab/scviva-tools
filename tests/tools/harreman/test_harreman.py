@@ -74,35 +74,8 @@ def adata_with_autocorrelation(adata_with_graph):
 # ── KNN graph ─────────────────────────────────────────────────────────────────
 
 
-def test_compute_knn_graph_n_neighbors(adata_spatial):
-    _ha(adata_spatial).tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=5)
-    assert "distances" in adata_spatial.obsp
-    assert "weights" in adata_spatial.obsp
-    assert adata_spatial.obsp["distances"].shape == (adata_spatial.n_obs, adata_spatial.n_obs)
-
-
-def test_compute_knn_graph_weighted(adata_spatial):
-    _ha(adata_spatial).tl.compute_knn_graph(
-        compute_neighbors_on_key="spatial", n_neighbors=5, weighted_graph=True
-    )
-    assert "weights" in adata_spatial.obsp
-    assert adata_spatial.obsp["weights"].nnz > 0
-
-
-def test_compute_knn_graph_neighborhood_radius(adata_spatial):
-    _ha(adata_spatial).tl.compute_knn_graph(
-        compute_neighbors_on_key="spatial", neighborhood_radius=20.0
-    )
-    assert "distances" in adata_spatial.obsp
-    assert "weights" in adata_spatial.obsp
-
-
-def test_compute_knn_graph_with_sample_key(adata_spatial):
-    _ha(adata_spatial).tl.compute_knn_graph(
-        compute_neighbors_on_key="spatial", n_neighbors=5, sample_key="sample"
-    )
-    assert "distances" in adata_spatial.obsp
-    assert adata_spatial.uns["sample_key"] == "sample"
+# Graph contents (k per row, radius, weighted, samples, coincident cells, GPU dispatch) are
+# tested in test_knn_*.py; these cover the accessor entry points.
 
 
 def test_compute_knn_graph_from_distances(adata_spatial):
@@ -188,6 +161,34 @@ def test_compute_local_autocorrelation_with_explicit_genes(adata_with_graph):
     assert set(results.index).issubset(set(genes))
 
 
+def test_compute_local_autocorrelation_restricted_library_size_warning(adata_with_graph):
+    import warnings
+
+    def library_size_warnings(**kwargs):
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            _ha(adata_with_graph).hs.compute_local_autocorrelation(model="danb", **kwargs)
+        return [w for w in rec if "library size" in str(w.message)]
+
+    # All genes, even when listed explicitly: the per-cell sum is the full library size
+    assert library_size_warnings(genes=adata_with_graph.var_names.tolist()) == []
+    rec = library_size_warnings(genes=adata_with_graph.var_names[:8].tolist())
+    assert len(rec) == 1
+    assert rec[0].filename == __file__  # attributed to the caller, not to scviva internals
+
+
+def test_compute_local_autocorrelation_validates_before_writing(adata_with_graph):
+    with pytest.raises(ValueError, match="model must be one of"):
+        _ha(adata_with_graph).hs.compute_local_autocorrelation()  # model defaults to None
+    with pytest.raises(KeyError, match="umi_counts_obs_key"):
+        _ha(adata_with_graph).hs.compute_local_autocorrelation(
+            model="danb", umi_counts_obs_key="missing"
+        )
+    assert "model" not in adata_with_graph.uns
+    assert "umi_counts" not in adata_with_graph.uns
+    assert "local_autocorrelation" not in adata_with_graph.var
+
+
 def test_compute_local_autocorrelation_sample_specific(adata_spatial):
     _ha(adata_spatial).tl.compute_knn_graph(
         compute_neighbors_on_key="spatial", n_neighbors=5, sample_key="sample"
@@ -247,7 +248,92 @@ def test_create_modules(adata_with_autocorrelation):
         assert key in adata_with_autocorrelation.uns
 
 
-def test_calculate_module_scores(adata_blob_modules):
+def _set_modules(adata):
+    """Assign fixed gene modules (random data gives none from create_modules)."""
+    genes = adata.var_names.tolist()
+    adata.uns["gene_modules_dict"] = {"1": genes[:5], "2": genes[5:12], "-1": genes[12:]}
+    adata.uns["modules"] = pd.Series([1] * 5 + [2] * 7 + [-1] * (len(genes) - 12), index=genes)
+
+
+def _reference_module_score(adata, genes, _lambda=0.9):
+    """Module score from scratch: danb centering, dense (W + W^T) smoothing, PCA."""
+    from sklearn.decomposition import PCA
+
+    from scviva.tools.harreman.hotspot import models
+    from scviva.tools.harreman.tools.knn import get_non_redundant_weights
+
+    x = torch.tensor(adata[:, genes].X.T, dtype=torch.float64)
+    mu, var, _ = models.danb_model_torch(x, torch.tensor(adata.uns["umi_counts"]))
+    z = ((x - mu) / var.sqrt()).numpy()
+    w = get_non_redundant_weights(adata).toarray()
+    w_sum = w.sum(axis=0) + w.sum(axis=1)
+    smooth = _lambda * ((w + w.T) @ z.T / w_sum[:, None]) + (1 - _lambda) * z.T
+    pca = PCA(n_components=1, random_state=0)
+    scores = pca.fit_transform(smooth)[:, 0]
+    return -scores if pca.components_.mean() < 0 else scores
+
+
+def test_calculate_module_scores(adata_with_autocorrelation):
+    from scviva.tools.harreman.hotspot.modules import compute_scores
+
+    adata = adata_with_autocorrelation
+    _set_modules(adata)
+    _ha(adata).hs.calculate_module_scores()
+    scores = adata.obsm["module_scores"]
+    assert list(scores.columns) == ["Module 1", "Module 2"]
+    assert scores.index.equals(adata.obs_names)
+    assert adata.varm["gene_loadings"]["Module 1"].notna().sum() == 5
+    for mod, genes in [("1", adata.var_names[:5]), ("2", adata.var_names[5:12])]:
+        np.testing.assert_allclose(
+            scores[f"Module {mod}"], _reference_module_score(adata, genes), rtol=1e-8, atol=1e-10
+        )
+        # The shared graph operators give the same scores as building them per module
+        own, _ = compute_scores(
+            adata, list(genes), None, "danb", adata.uns["umi_counts"], torch.device("cpu")
+        )
+        np.testing.assert_array_equal(scores[f"Module {mod}"], own)
+
+
+def test_calculate_super_module_scores_matches_per_call_smoothing(adata_with_autocorrelation):
+    from scviva.tools.harreman.hotspot.modules import compute_scores
+
+    adata = adata_with_autocorrelation
+    _set_modules(adata)
+    _ha(adata).hs.calculate_module_scores()
+    _ha(adata).hs.calculate_super_module_scores(super_module_dict={1: [1, 2], 2: [2]})
+    sm_scores = adata.obsm["super_module_scores"]
+    assert list(sm_scores.columns) == ["Module 1", "Module 2"]
+    for sm, genes in [(1, adata.var_names[:12]), (2, adata.var_names[5:12])]:
+        own, _ = compute_scores(
+            adata, list(genes), None, "danb", adata.uns["umi_counts"], torch.device("cpu")
+        )
+        np.testing.assert_array_equal(sm_scores[f"Module {sm}"], own)
+    # A super-module of one module scores the same as that module
+    np.testing.assert_array_equal(sm_scores["Module 2"], adata.obsm["module_scores"]["Module 2"])
+
+
+def test_compute_top_scoring_modules(adata_with_autocorrelation):
+    adata = adata_with_autocorrelation
+    _set_modules(adata)
+    _ha(adata).hs.calculate_module_scores()
+    top = _ha(adata).hs.compute_top_scoring_modules()
+    assert top.index.equals(adata.obs_names)
+
+    scores = adata.obsm["module_scores"]
+    z = (scores - scores.mean()) / scores.std(ddof=0)
+    for cell, row in z.iterrows():
+        if (row > 1).any():  # strongest of the clearly activated modules
+            expected = row[row > 1].idxmax()
+        elif (row > 0).any():
+            expected = row.idxmax()
+        else:
+            expected = np.nan
+        assert top[cell] == expected or (pd.isna(expected) and pd.isna(top[cell]))
+    assert top.notna().any()
+    assert top.isna().any()  # cells with no positive module z-score
+
+
+def test_module_scores_follow_planted_programs(adata_blob_modules):
     adata = adata_blob_modules
     module_ids = sorted(m for m in adata.uns["modules"].unique() if m != -1)
     assert len(module_ids) >= 2
@@ -268,16 +354,6 @@ def test_calculate_module_scores(adata_blob_modules):
         assert np.corrcoef(scores[f"Module {m}"], expr)[0, 1] > 0.5
         checked += 1
     assert checked >= 2
-
-
-def test_compute_top_scoring_modules(adata_blob_modules):
-    adata = adata_blob_modules
-    _ha(adata).hs.calculate_module_scores()
-    top = _ha(adata).hs.compute_top_scoring_modules()
-    assert len(top) == adata.n_obs
-    labels = set(pd.Series(top).dropna().astype(str))
-    assert labels  # some cells are assigned
-    assert labels <= set(adata.obsm["module_scores"].columns) | {"nan", "None", "-1"}
 
 
 def _adata_with_module_scores(scores: np.ndarray, module_ids: list[int]) -> AnnData:

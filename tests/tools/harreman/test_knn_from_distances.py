@@ -1,4 +1,5 @@
-"""compute_neighbors_from_distances: COO assembly equals the previous lil_matrix construction."""
+"""compute_neighbors_from_distances: COO assembly equals the previous lil_matrix construction
+(explicit zero distances kept with and without ``sample_key``)."""
 
 import itertools
 
@@ -7,23 +8,30 @@ import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse as sp
-from scipy.sparse import csr_matrix, lil_matrix
+from scipy.sparse import csr_matrix
 
 from scviva.tools.harreman.tools import knn
 
 
 def _reference(adata, key, sample_key):
-    """The previous implementation (lil_matrix), kept as the reference."""
+    """The previous implementation (lil_matrix), kept as the reference.
+
+    One deliberate change: with ``sample_key`` the within-sample entries are now selected from
+    the COO triplets instead of a ``lil_matrix`` block assignment, which silently dropped explicit
+    zero distances (neighbours at identical coordinates) while the no-sample path kept them.
+    """
     distances_raw = adata.obsp[key]
     distances_raw = (
         csr_matrix(distances_raw) if isinstance(distances_raw, np.ndarray) else distances_raw
     )
     n_cells = adata.shape[0]
-    distances = lil_matrix((n_cells, n_cells))
     if sample_key is not None:
-        for sample in adata.obs[sample_key].unique():
-            idx = np.where(adata.obs[sample_key] == sample)[0]
-            distances[np.ix_(idx, idx)] = distances_raw[idx, :][:, idx]
+        coo = distances_raw.tocoo()
+        s = adata.obs[sample_key].to_numpy()
+        same = s[coo.row] == s[coo.col]
+        distances = csr_matrix(
+            (coo.data[same], (coo.row[same], coo.col[same])), shape=(n_cells, n_cells)
+        ).tolil()  # explicit zeros kept
     else:
         distances = distances_raw.copy().tolil()
     if adata.uns.get("deconv_data", False) and "barcodes" in adata.obs:

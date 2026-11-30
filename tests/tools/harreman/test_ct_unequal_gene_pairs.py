@@ -107,6 +107,11 @@ def test_unequal_gene_pairs_per_ct_pair(full):
     per_ct_pair[("A", "B")] = [GENE_PAIRS[0]]  # (A, B) tests only L1-R1
     gp, m = _run(_adata(per_ct_pair))
 
+    # every pair tested: one row per (cell-type pair, gene pair) / (cell-type pair, metabolite)
+    assert len(full[0]) == len(CT_PAIRS) * len(GENE_PAIRS)
+    assert len(full[1]) == len(CT_PAIRS) * 2
+    assert full[0]["Z_FDR"].notna().all()
+    assert full[1]["Z_FDR"].notna().all()
     assert len(gp) == sum(len(v) for v in per_ct_pair.values())
     tested = _labelled(gp)
     reference = _labelled(full[0]).loc[tested.index]
@@ -134,11 +139,3 @@ def test_subset_gene_pairs_in_another_order_keeps_labels(full):
     reference = _labelled(full[0]).loc[tested.index]
     _assert_same_stats(tested, reference, ["C_p", "Z", "C_norm_p"])
     np.testing.assert_array_equal(tested["pval_np"].to_numpy(), reference["pval_np"].to_numpy())
-
-
-def test_all_pairs_tested_unchanged(full):
-    gp, m = full
-    assert len(gp) == len(CT_PAIRS) * len(GENE_PAIRS)
-    assert len(m) == len(CT_PAIRS) * 2
-    assert gp["Z_FDR"].notna().all()
-    assert m["Z_FDR"].notna().all()

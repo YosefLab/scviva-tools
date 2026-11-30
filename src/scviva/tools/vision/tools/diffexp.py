@@ -27,6 +27,18 @@ _Method = Literal["wilcoxon"] | None
 _CorrMethod = Literal["benjamini-hochberg", "bonferroni"]
 
 
+def _rank_sum_auc(rank_sum: np.ndarray, n: int, m: int) -> np.ndarray:
+    """AUC of a group of *n* cells vs *m* others from the group's rank sum: U / (n * m).
+
+    ``U = rank_sum - n (n + 1) / 2`` is the Mann-Whitney U statistic, so the AUC lies in
+    [0, 1] (1: every cell of the group ranks above every other cell, 0.5: no difference).
+    An empty group or reference gives 0.5, as in R VISION.
+    """
+    if n == 0 or m == 0:
+        return np.full(np.shape(rank_sum), 0.5)
+    return (rank_sum - n * (n + 1) / 2.0) / (n * m)
+
+
 def _select_top_n(scores: np.ndarray, n_top: int) -> np.ndarray:
     """Return the indices of the *n_top* largest values in *scores*.
 
@@ -363,7 +375,8 @@ class _RankGenes:
 
                 std_dev = np.sqrt(T * n_active * m_active * (n_active + m_active + 1) / 12.0)
 
-                z_scores = (scores - (n_active * ((n_active + m_active + 1) / 2.0))) / std_dev
+                with np.errstate(divide="ignore", invalid="ignore"):  # constant genes: 0 / 0
+                    z_scores = (scores - (n_active * ((n_active + m_active + 1) / 2.0))) / std_dev
                 z_scores[np.isnan(z_scores)] = 0
 
                 # Continuity correction, matching R VISION's matrix_wilcox /
@@ -378,8 +391,10 @@ class _RankGenes:
                 z_cc = -np.abs(z_scores) + cc
                 pvals = np.minimum(2 * stats.distributions.norm.cdf(z_cc), 1.0)
 
-                # auc
-                auc = scores / (n_active * m_active)
+                # AUC = U / (n * m) with U = R - n (n + 1) / 2 the Mann-Whitney U of the
+                # group (scipy.stats.mannwhitneyu), as R VISION's matrix_wilcox
+                # (Utilities.R:186-191: AUC = u1 / (n1 * n2), 0.5 for an empty group)
+                auc = _rank_sum_auc(scores, n_active, m_active)
 
                 yield group_index, auc, pvals
         # If no reference group exists,
@@ -410,9 +425,10 @@ class _RankGenes:
 
                 std_dev = np.sqrt(T_i * n_active * (n_cells - n_active) * (n_cells + 1) / 12.0)
 
-                z_scores[group_index, :] = (
-                    scores[group_index, :] - (n_active * (n_cells + 1) / 2.0)
-                ) / std_dev
+                with np.errstate(divide="ignore", invalid="ignore"):  # constant genes: 0 / 0
+                    z_scores[group_index, :] = (
+                        scores[group_index, :] - (n_active * (n_cells + 1) / 2.0)
+                    ) / std_dev
                 z_scores[group_index, np.isnan(z_scores[group_index, :])] = 0
 
                 # Continuity correction -- see the with-reference branch above.
@@ -420,8 +436,8 @@ class _RankGenes:
                     cc = np.where(std_dev > 0, 0.5 / std_dev, 0.0)
                 z_cc = -np.abs(z_scores[group_index, :]) + cc
                 pvals = np.minimum(2 * stats.distributions.norm.cdf(z_cc), 1.0)
-                # auc
-                auc = scores[group_index, :] / (n_active * (n_cells - n_active))
+                # AUC -- see the with-reference branch above
+                auc = _rank_sum_auc(scores[group_index, :], n_active, n_cells - n_active)
 
                 yield group_index, auc, pvals
 
@@ -601,9 +617,10 @@ def rank_genes_groups(
         Structured array to be indexed by group id storing the gene
         names. Ordered according to scores.
     **scores** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
-        Structured array to be indexed by group id storing the z-score
-        underlying the computation of a p-value for each gene for each
-        group. Ordered according to scores.
+        Structured array to be indexed by group id storing, for each gene
+        and group, the Wilcoxon AUC (Mann-Whitney ``U / (n_group * n_reference)``,
+        in [0, 1], 0.5 = no difference), as R VISION. Ordered according to
+        scores.
     **logfoldchanges** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
         Structured array to be indexed by group id storing the log2
         fold change for each gene for each group. Ordered according to

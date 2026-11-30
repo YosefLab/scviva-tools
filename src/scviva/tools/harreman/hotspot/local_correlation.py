@@ -2,7 +2,6 @@ import time
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 import torch
 from anndata import AnnData
 from scipy.stats import norm
@@ -19,7 +18,7 @@ from .local_autocorrelation import (
     _resolve_gene_chunk_size,
     _spmm,
     _to_torch_csr,
-    standardize_counts,
+    standardize_block,
 )
 
 
@@ -66,9 +65,10 @@ def compute_local_correlation(
         If set, densify and center the genes in chunks straight into the centered matrix and
         accumulate ``Z W Z^T`` and the second moments over gene blocks, so only the centered
         [genes, cells] matrix plus ``gene_chunk_size``-wide [cells, genes] blocks are alive
-        (instead of the counts plus two full [cells, genes] products). Results match the
-        unchunked path up to floating-point summation order. Takes precedence over
-        ``chunk_memory_gb``.
+        (instead of the counts plus two full [cells, genes] products). With
+        ``permutation_test=True`` each permutation uses the same gene blocks (plus the
+        [genes, genes, M] float16 null array). Results match the unchunked path up to
+        floating-point summation order. Takes precedence over ``chunk_memory_gb``.
     chunk_memory_gb : float, optional (default: 4.0)
         Memory budget (GB) for each gene block's working set (about four ``n_cells``-long
         vectors per gene); blocks are sized to fit it. If all genes fit in one block, the
@@ -108,22 +108,24 @@ def compute_local_correlation(
     if gene_chunk_size is None:
         # Load counts
         counts = counts_from_anndata_for_genes(adata, genes, layer_key, dense=True)
-        counts = torch.tensor(counts, dtype=dtype, device=device)
 
         # Center values
-        counts = standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=True)
+        counts = standardize_block(adata, counts, model, num_umi, sample_specific, dtype, device)
     else:
         # Densify + center chunk by chunk straight into the centered matrix
         sparse_counts = counts_from_anndata_for_genes(adata, genes, layer_key)
         n_genes = sparse_counts.shape[0]
         counts = torch.empty((n_genes, adata.n_obs), dtype=dtype, device=device)
         for a in range(0, n_genes, gene_chunk_size):
-            x = sparse_counts[a : a + gene_chunk_size]
-            x = torch.tensor(x.toarray() if sp.issparse(x) else x, dtype=dtype, device=device)
-            counts[a : a + gene_chunk_size] = standardize_counts(
-                adata, x, model, num_umi, sample_specific, inplace=True
+            counts[a : a + gene_chunk_size] = standardize_block(
+                adata,
+                sparse_counts[a : a + gene_chunk_size],
+                model,
+                num_umi,
+                sample_specific,
+                dtype,
+                device,
             )
-            del x
         del sparse_counts
 
     # Compute weights
@@ -174,6 +176,7 @@ def compute_local_correlation(
         seed=seed,
         check_analytic_null=check_analytic_null,
         device=device,
+        gene_chunk_size=gene_chunk_size,
     )
 
     # Save results
@@ -207,8 +210,12 @@ def compute_pairwise_correlation_results(
     seed,
     check_analytic_null,
     device,
+    gene_chunk_size=None,
 ):
-    """Compute pairwise local correlation results dict with Z-scores, p-values, and FDR."""
+    """Compute pairwise local correlation results dict with Z-scores, p-values, and FDR.
+
+    ``gene_chunk_size`` (``None`` = one block) sets the gene blocks of the permutation test.
+    """
     results = {}
 
     lc_zs = compute_cor_Z_scores_torch(lcs, eg2s)
@@ -225,13 +232,18 @@ def compute_pairwise_correlation_results(
             lc_zs_perm_array = torch.empty_like(perm_array)
             lc_pvals_perm_array = torch.empty_like(perm_array)
 
+        # Same gene blocks as the observed statistic: each permutation gathers one permuted
+        # [block, cells] slice and one [cells, block] product at a time
+        block = gene_chunk_size or n_genes
+        lcs_perm = torch.empty((n_genes, n_genes), dtype=counts.dtype, device=device)
         torch.manual_seed(seed)
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
-
-            WXt_perm = _spmm(weights, counts[:, idx].T)
-            WtXt_perm = _spmm(weights_t, counts[:, idx].T)
-            lcs_perm = torch.matmul(counts, WXt_perm) + torch.matmul(counts, WtXt_perm)
+            for a in range(0, n_genes, block):
+                zt = counts[a : a + block, idx].T  # (cells x block)
+                lcs_perm[:, a : a + block] = torch.matmul(counts, _spmm(weights, zt))
+                lcs_perm[:, a : a + block] += torch.matmul(counts, _spmm(weights_t, zt))
+                del zt
 
             perm_array[:, :, i] = lcs_perm.half()
 

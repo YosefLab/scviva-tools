@@ -16,7 +16,7 @@ from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
-from .local_autocorrelation import _spmm, center_counts_torch
+from .local_autocorrelation import _spmm, standardize_counts
 
 
 def calculate_module_scores(
@@ -32,7 +32,8 @@ def calculate_module_scores(
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'danb', 'normal')
+        - 'model': statistical model used to normalize expression ('danb', 'normal',
+          'bernoulli' or 'none')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules_dict': dictionary mapping module IDs (as strings) to lists of gene names
     device : torch.device, optional
@@ -49,7 +50,6 @@ def calculate_module_scores(
         - `adata.uns['gene_modules']`: dictionary mapping module names to gene lists
     """
     start = time.time()
-    device = resolve_device(device)
     device = resolve_device(device)
 
     layer_key = adata.uns["layer_key"]
@@ -149,15 +149,9 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9,
 
     # Center values
     sample_specific = "sample_key" in adata.uns.keys()
-    if sample_specific:
-        sample_key = adata.uns["sample_key"]
-        for sample in adata.obs[sample_key].unique():
-            subset = np.where(adata.obs[sample_key] == sample)[0]
-            counts_sub[:, subset] = center_counts_torch(
-                counts_sub[:, subset], num_umi[subset], model, inplace=True
-            )
-    else:
-        counts_sub = center_counts_torch(counts_sub, num_umi, model, inplace=True)
+    counts_sub = standardize_counts(
+        adata, counts_sub, model, num_umi, sample_specific, inplace=True
+    )
 
     # Smooth the counts using weights
     out = _spmm(w_sym, counts_sub.T)  # (cells x genes)
@@ -601,7 +595,8 @@ def calculate_super_module_scores(
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'danb', 'normal')
+        - 'model': statistical model used to normalize expression ('danb', 'normal',
+          'bernoulli' or 'none')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules': dictionary mapping module IDs (as strings) to lists of gene names
     super_module_dict: dict
@@ -641,6 +636,9 @@ def calculate_super_module_scores(
     if verbose:
         print(f"Computing scores for {len(super_module_dict.keys())} super-modules...")
 
+    # Graph operators are the same for every super-module: build them once
+    smoothing = _smoothing_operators(adata, device)
+
     super_module_scores = {}
     gene_loadings_sm = pd.DataFrame(index=adata.var_names)
     gene_modules_sm = {}
@@ -665,6 +663,7 @@ def calculate_super_module_scores(
             model,
             umi_counts,
             device,
+            smoothing=smoothing,
         )
 
         super_module_scores[super_module] = scores

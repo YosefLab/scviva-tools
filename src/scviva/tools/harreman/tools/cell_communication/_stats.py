@@ -18,12 +18,36 @@ FIX_GP_PARAMETRIC_MESSAGE = (
 )
 
 
-def check_analytic_null_option(check_analytic_null: bool, test: str | None) -> None:
+# Default of the optional arguments of `check_analytic_null_option`: the argument was not passed
+# (older callers), so the requirement it stands for is not checked.
+_NOT_CHECKED = object()
+
+ANALYTIC_NULL_STANDARDIZATION_MESSAGE = (
+    "check_analytic_null=True evaluates the permutation scores with the parametric moments, which "
+    "are computed from the standardized values of layer_key_p_test. The permutation scores must "
+    "come from the same values: pass center_counts_for_np_test=True and the same layer for "
+    "layer_key_np_test and layer_key_p_test"
+)
+
+
+def check_analytic_null_option(
+    check_analytic_null: bool,
+    test: str | None,
+    *,
+    center_counts_for_np_test: Any = _NOT_CHECKED,
+    layer_key_p_test: Any = _NOT_CHECKED,
+    layer_key_np_test: Any = _NOT_CHECKED,
+) -> None:
     """Validate ``check_analytic_null`` against the tests that are run.
 
     The option compares the parametric (analytic) null with the permutation null, so it needs
     both tests: an error with the non-parametric test alone (there is no analytic null to check),
     a warning with the parametric test alone (no permutations are run, so it has no effect).
+
+    With both tests, the permutation scores are evaluated with the parametric moments, which
+    only describe them when they are computed from the same standardized values: when passed,
+    ``center_counts_for_np_test`` must be True and ``layer_key_np_test`` must equal
+    ``layer_key_p_test`` (an error otherwise). Arguments that are not passed are not checked.
     """
     if not check_analytic_null:
         return
@@ -39,6 +63,35 @@ def check_analytic_null_option(check_analytic_null: bool, test: str | None) -> N
             'run); use test="both".',
             UserWarning,
             stacklevel=3,
+        )
+        return
+    check_analytic_null_standardization(
+        center_counts_for_np_test, layer_key_p_test, layer_key_np_test
+    )
+
+
+def check_analytic_null_standardization(
+    center_counts_for_np_test: Any = _NOT_CHECKED,
+    layer_key_p_test: Any = _NOT_CHECKED,
+    layer_key_np_test: Any = _NOT_CHECKED,
+) -> None:
+    """Raise unless the permutation and parametric tests use the same standardized values.
+
+    See :func:`check_analytic_null_option`; arguments that are not passed are not checked.
+    """
+    if center_counts_for_np_test is not _NOT_CHECKED and not center_counts_for_np_test:
+        raise ValueError(
+            f"{ANALYTIC_NULL_STANDARDIZATION_MESSAGE}; got center_counts_for_np_test="
+            f"{center_counts_for_np_test!r}."
+        )
+    if (
+        layer_key_p_test is not _NOT_CHECKED
+        and layer_key_np_test is not _NOT_CHECKED
+        and layer_key_p_test != layer_key_np_test
+    ):
+        raise ValueError(
+            f"{ANALYTIC_NULL_STANDARDIZATION_MESSAGE}; got layer_key_p_test={layer_key_p_test!r} "
+            f"and layer_key_np_test={layer_key_np_test!r}."
         )
 
 
@@ -192,6 +245,11 @@ def _pair_key_set(values: Any) -> set:
         except TypeError:
             pass
     return keys
+
+
+def _to_tuple(x: Any) -> Any:
+    """Recursively convert lists (and tuples) to tuples, e.g. a complex given as a list."""
+    return tuple(_to_tuple(i) for i in x) if isinstance(x, list | tuple) else x
 
 
 def _gene_index_lookup(genes: list) -> Any:

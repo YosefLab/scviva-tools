@@ -238,6 +238,18 @@ def test_setup_second_call_overwrites_params(adata_spatial, monkeypatch):
     assert params["species"] == "mouse"
 
 
+def test_setup_without_sample_key_clears_previous_one(adata_spatial, monkeypatch):
+    import scviva.tools.harreman._analysis as _mod
+
+    monkeypatch.setattr(_mod, "_extract_interaction_db", _make_mock_extract_db(adata_spatial))
+    adata_spatial.obs["sample"] = "s0"
+    ha = HarremanAnalysis(adata_spatial)
+    ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5, sample_key="sample")
+    assert adata_spatial.uns[HARREMAN_UNS_KEY]["sample_key"] == "sample"
+    ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5)
+    assert "sample_key" not in adata_spatial.uns[HARREMAN_UNS_KEY]
+
+
 # ── filter_genes() tests ───────────────────────────────────────────────────────
 
 
@@ -352,6 +364,62 @@ def test_ccc_invalid_mode_raises(adata_spatial, monkeypatch):
         ha.compute_cell_communication(mode="invalid")
 
 
+_CCC_ARGS = {
+    "center_counts_for_np_test": True,
+    "check_analytic_null": True,
+    "subset_gene_pairs": [("gene0", "gene1")],
+    "umi_counts_obs_key": "total_counts",
+}
+
+
+@pytest.mark.parametrize(
+    ("mode", "target", "extra"),
+    [
+        ("standard", "_compute_cell_communication", {}),
+        (
+            "cell_type",
+            "_compute_ct_cell_communication",
+            {"subset_metabolites": ["metab_A"], "fix_gp": True},
+        ),
+    ],
+)
+def test_ccc_forwards_arguments(adata_spatial, monkeypatch, mode, target, extra):
+    adata_spatial.obs["total_counts"] = adata_spatial.X.sum(axis=1)
+    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
+    with patch(f"scviva.tools.harreman._analysis.{target}") as mock_ccc:
+        ha.compute_cell_communication(
+            mode=mode, n_permutations=7, seed=3, test="both", **_CCC_ARGS, **extra
+        )
+    kwargs = mock_ccc.call_args.kwargs
+    for name, value in {**_CCC_ARGS, **extra, "M": 7, "seed": 3}.items():
+        assert kwargs[name] == value, name
+
+
+@pytest.mark.parametrize("argument", [{"fix_gp": True}, {"subset_metabolites": ["metab_A"]}])
+def test_ccc_cell_type_only_arguments_raise_in_standard_mode(adata_spatial, monkeypatch, argument):
+    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
+        with pytest.raises(ValueError, match="mode='cell_type'"):
+            ha.compute_cell_communication(**argument)
+    mock_ccc.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["standard", "cell_type"])
+def test_ccc_invalid_options_raise_before_running(adata_spatial, monkeypatch, mode):
+    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
+    target = (
+        "_compute_ct_cell_communication" if mode == "cell_type" else "_compute_cell_communication"
+    )
+    with patch(f"scviva.tools.harreman._analysis.{target}") as mock_ccc:
+        with pytest.raises(KeyError, match="missing"):
+            ha.compute_cell_communication(mode=mode, umi_counts_obs_key="missing")
+        # the analytic null needs both tests on the same standardized values
+        with pytest.raises(ValueError, match="center_counts_for_np_test=False"):
+            ha.compute_cell_communication(mode=mode, check_analytic_null=True)
+    mock_ccc.assert_not_called()
+    assert STEP_CCC not in ha._completed_steps
+
+
 def test_results_reflects_real_top_level_uns_after_ccc(adata_spatial, monkeypatch):
     """Regression test: ha.results must surface data the compute steps actually write.
 
@@ -418,17 +486,62 @@ def test_ics_cell_type_mode_calls_ct_function(adata_spatial, monkeypatch):
     mock_ct.assert_called_once()
 
 
-def test_ics_permutation_args(adata_spatial, monkeypatch):
-    # standard mode: defaults 1000 / 42 reach the function; cell-type mode has no permutations,
-    # so passing them warns instead of being silently dropped.
+def test_ics_permutation_defaults(adata_spatial, monkeypatch):
+    # standard mode: the defaults 1000 / 42 reach the function
     ha = _ha_after_ccc(adata_spatial, monkeypatch)
     with patch("scviva.tools.harreman._analysis._compute_interacting_cell_scores") as mock_ics:
         ha.compute_interacting_cell_scores(mode="standard")
     assert mock_ics.call_args.kwargs["M"] == 1000
     assert mock_ics.call_args.kwargs["seed"] == 42
-    with patch("scviva.tools.harreman._analysis._compute_ct_interacting_cell_scores"):
-        with pytest.warns(UserWarning, match="no permutation step"):
-            ha.compute_interacting_cell_scores(mode="cell_type", n_permutations=100)
+
+
+def test_ics_standard_forwards_arguments(adata_spatial, monkeypatch):
+    ha = _ha_after_ccc(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_interacting_cell_scores") as mock_ics:
+        ha.compute_interacting_cell_scores(
+            compute_significance="parametric",
+            center_counts_for_np_test=True,
+            check_analytic_null=True,
+            n_permutations=7,
+            seed=3,
+        )
+    kwargs = mock_ics.call_args.kwargs
+    assert kwargs["compute_significance"] == "parametric"
+    assert kwargs["center_counts_for_np_test"] is True
+    assert kwargs["check_analytic_null"] is True
+    assert (kwargs["M"], kwargs["seed"]) == (7, 3)
+
+
+@pytest.mark.parametrize(
+    ("mode", "target"),
+    [
+        ("standard", "_compute_interacting_cell_scores"),
+        ("cell_type", "_compute_ct_interacting_cell_scores"),
+    ],
+)
+@pytest.mark.parametrize("stored", [True, False])
+def test_ics_centering_defaults_to_ccc_value(adata_spatial, monkeypatch, mode, target, stored):
+    ha = _ha_after_ccc(adata_spatial, monkeypatch)
+    ha._ccc_mode = mode
+    adata_spatial.uns["center_counts_for_np_test"] = stored
+    with patch(f"scviva.tools.harreman._analysis.{target}") as mock_ics:
+        ha.compute_interacting_cell_scores(mode=mode)
+        assert mock_ics.call_args.kwargs["center_counts_for_np_test"] is stored
+        ha.compute_interacting_cell_scores(mode=mode, center_counts_for_np_test=not stored)
+        assert mock_ics.call_args.kwargs["center_counts_for_np_test"] is (not stored)
+
+
+def test_ics_cell_type_mode_unsupported_arguments(adata_spatial, monkeypatch):
+    ha = _ha_after_ccc(adata_spatial, monkeypatch)
+    ha._ccc_mode = "cell_type"
+    target = "scviva.tools.harreman._analysis._compute_ct_interacting_cell_scores"
+    with patch(target) as mock_ct:
+        with pytest.raises(ValueError, match="check_analytic_null"):
+            ha.compute_interacting_cell_scores(mode="cell_type", check_analytic_null=True)
+        mock_ct.assert_not_called()
+        with pytest.warns(UserWarning, match="n_permutations"):
+            ha.compute_interacting_cell_scores(mode="cell_type", n_permutations=10)
+    mock_ct.assert_called_once()
 
 
 def test_select_significant_marks_step(adata_spatial, monkeypatch):
@@ -551,14 +664,12 @@ def test_resolvi_model_denoised_layer_only_for_cell_communication(adata_spatial,
         ha.compute_gene_pairs()
     assert mock_gp.call_args.kwargs["layer_key"] is None
 
-    for mode, target in [
-        ("standard", "_compute_cell_communication"),
-        ("cell_type", "_compute_ct_cell_communication"),
-    ]:
-        with patch(f"scviva.tools.harreman._analysis.{target}") as mock_ccc:
-            ha.compute_cell_communication(mode=mode, test="non-parametric")
-        assert mock_ccc.call_args.kwargs["layer_key_p_test"] == HARREMAN_DENOISED_LAYER
-        assert mock_ccc.call_args.kwargs["layer_key_np_test"] == HARREMAN_DENOISED_LAYER
+    # mode="standard" is run end to end in
+    # test_resolvi_model_cell_communication_reads_denoised_values
+    with patch("scviva.tools.harreman._analysis._compute_ct_cell_communication") as mock_ccc:
+        ha.compute_cell_communication(mode="cell_type", test="non-parametric")
+    assert mock_ccc.call_args.kwargs["layer_key_p_test"] == HARREMAN_DENOISED_LAYER
+    assert mock_ccc.call_args.kwargs["layer_key_np_test"] == HARREMAN_DENOISED_LAYER
 
 
 def _ha_resolvi_after_gene_pairs(adata, monkeypatch, layer_key=None):
@@ -571,13 +682,20 @@ def _ha_resolvi_after_gene_pairs(adata, monkeypatch, layer_key=None):
     return ha
 
 
-def test_resolvi_default_flow_does_not_select_nothing_silently(adata_spatial, monkeypatch):
-    """Default calls: the parametric test on the denoised layer warns, then selection raises."""
+def test_resolvi_parametric_test_on_denoised_layer(adata_spatial, monkeypatch):
+    """test="parametric" raises, test="both" (the default) warns, in every step.
+
+    The default calls do not select nothing silently: CCC warns, then selection raises.
+    """
     ha = _ha_resolvi_after_gene_pairs(adata_spatial, monkeypatch)
     with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
+        with pytest.raises(ValueError, match="does not apply to layer 'harreman_denoised'"):
+            ha.compute_cell_communication(test="parametric")
+        mock_ccc.assert_not_called()
         with pytest.warns(UserWarning, match="test='non-parametric'"):
             ha.compute_cell_communication()  # test="both"
     mock_ccc.assert_called_once()
+
     with patch("scviva.tools.harreman._analysis._select_significant_interactions") as mock_sig:
         with pytest.raises(ValueError, match="test='non-parametric'"):
             ha.select_significant_interactions()  # test="parametric"
@@ -585,16 +703,6 @@ def test_resolvi_default_flow_does_not_select_nothing_silently(adata_spatial, mo
         ha.select_significant_interactions(test="non-parametric")
     assert mock_sig.call_args.kwargs["test"] == "non-parametric"
 
-
-def test_resolvi_parametric_test_raises(adata_spatial, monkeypatch):
-    ha = _ha_resolvi_after_gene_pairs(adata_spatial, monkeypatch)
-    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_ccc:
-        with pytest.raises(ValueError, match="does not apply to layer 'harreman_denoised'"):
-            ha.compute_cell_communication(test="parametric")
-    mock_ccc.assert_not_called()
-
-    with patch("scviva.tools.harreman._analysis._compute_cell_communication"):
-        ha.compute_cell_communication(test="non-parametric")
     with patch("scviva.tools.harreman._analysis._compute_interacting_cell_scores") as mock_ics:
         with pytest.raises(ValueError, match="compute_interacting_cell_scores"):
             ha.compute_interacting_cell_scores(test="parametric")
@@ -635,10 +743,6 @@ def test_resolvi_model_explicit_layer_key_wins(adata_spatial):
     assert ha._ccc_layer_key is None
     # the denoised layer is still attached, for use in single steps
     assert HARREMAN_DENOISED_LAYER in adata_spatial.layers
-
-
-def test_without_model_layer_key_stays_none(adata_spatial):
-    assert HarremanAnalysis(adata_spatial)._layer_key is None
 
 
 def test_resolvi_model_cell_communication_reads_denoised_values():

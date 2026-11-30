@@ -1,4 +1,5 @@
 import time
+import warnings
 from typing import Any, Literal
 
 import numpy as np
@@ -9,6 +10,7 @@ from scipy.stats import norm, pearsonr, spearmanr
 from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
+from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
@@ -25,7 +27,9 @@ from ._stats import (
     _pair_key,
     _pair_key_set,
     _pair_position,
+    _to_tuple,
     check_analytic_null_option,
+    check_analytic_null_standardization,
     compute_max_cs,
     flatten,
     z_to_pval_fdr,
@@ -47,8 +51,20 @@ def library_size_tensor(adata, counts, cells, device):
     )
 
 
-def set_ccc_umi_counts_obs_key(adata, umi_counts_obs_key, model, test, center, context):
-    """Store ``umi_counts_obs_key`` in ``adata.uns``; warn if the gene-pair sum is used instead."""
+def set_ccc_umi_counts_obs_key(
+    adata,
+    umi_counts_obs_key,
+    model,
+    test,
+    center,
+    context,
+    layer_key_p_test=None,
+    layer_key_np_test=None,
+):
+    """Store ``umi_counts_obs_key`` in ``adata.uns``; warn if the gene-pair sum is used instead.
+
+    Raises before ``adata`` is modified when the key is missing from ``adata.obs``.
+    """
     if umi_counts_obs_key is not None and umi_counts_obs_key not in adata.obs:
         raise KeyError(f"umi_counts_obs_key {umi_counts_obs_key!r} not found in adata.obs.")
     # None is not stored: it cannot be written to h5ad; a stale key from an earlier call must go.
@@ -56,9 +72,143 @@ def set_ccc_umi_counts_obs_key(adata, umi_counts_obs_key, model, test, center, c
         adata.uns.pop("umi_counts_obs_key", None)
     else:
         adata.uns["umi_counts_obs_key"] = umi_counts_obs_key
-    uses_model = test in ("parametric", "both") or center
-    if umi_counts_obs_key is None and model not in (None, "none") and uses_model:
-        warn_restricted_num_umi(adata, context, "gene-pair genes", stacklevel=4)
+    warn_library_size(
+        adata,
+        umi_counts_obs_key,
+        model,
+        test,
+        center,
+        context,
+        layer_key_p_test,
+        layer_key_np_test,
+        stacklevel=5,
+    )
+
+
+def warn_library_size(
+    adata,
+    umi_counts_obs_key,
+    model,
+    test,
+    center,
+    context,
+    layer_key_p_test=None,
+    layer_key_np_test=None,
+    stacklevel=4,
+):
+    """Warn about the library size the expression model is given, where the model is used.
+
+    The model standardizes the values of the parametric test (``test`` "parametric" or "both")
+    and, with ``center``, those of the non-parametric test. Without ``umi_counts_obs_key`` the
+    library size is the sum over the gene-pair genes only. With it, the library size is a raw
+    ``adata.obs`` total, which does not match the per-cell fractions of the RESOLVI denoised
+    layer.
+    """
+    if model in (None, "none"):
+        return
+    model_layers = []
+    if test in ("parametric", "both"):
+        model_layers.append(layer_key_p_test)
+    if center and test in ("non-parametric", "both"):
+        model_layers.append(layer_key_np_test)
+    if not model_layers and not center:
+        return
+    if umi_counts_obs_key is None:
+        warn_restricted_num_umi(adata, context, "gene-pair genes", stacklevel=stacklevel)
+    elif HARREMAN_DENOISED_LAYER in model_layers:
+        warnings.warn(
+            f"{context}: umi_counts_obs_key={umi_counts_obs_key!r} is used as the library size "
+            f"of the {model!r} model on layer {HARREMAN_DENOISED_LAYER!r}, which holds RESOLVI "
+            "normalized expression (per-cell fractions), not counts. The raw totals in adata.obs "
+            "do not match these values; use a count layer with umi_counts_obs_key, or the "
+            "non-parametric test without centering on the denoised layer.",
+            UserWarning,
+            stacklevel=stacklevel - 1,
+        )
+
+
+def _standardize(adata, counts, model, num_umi, sample_specific):
+    """Standardize ``counts`` (rows x cells) with the expression ``model``, in place.
+
+    Every caller passes a tensor it owns and replaces it with the result.
+    """
+    # Imported here: hotspot imports harreman.tools (knn), so a module-level import is circular.
+    from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
+
+    return standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=True)
+
+
+def _pair_counts(counts, gene_pairs_ind, mean):
+    """Values of each side of the gene pairs (pairs x cells), as ``(counts_1, counts_2)``.
+
+    A complex (list or tuple of gene indices) is averaged over its genes with the algebraic or
+    geometric ``mean``.
+    """
+
+    def side(idx):
+        if not isinstance(idx, list | tuple):
+            return counts[idx, :]
+        if mean == "algebraic":
+            return counts[idx, :].mean(dim=0)
+        return torch.exp(torch.log(counts[idx, :] + 1e-8).mean(dim=0))
+
+    counts_1 = torch.stack([side(idx1) for idx1, _ in gene_pairs_ind])
+    counts_2 = torch.stack([side(idx2) for _, idx2 in gene_pairs_ind])
+    return counts_1, counts_2
+
+
+def _metabolite_gene_pair_table(adata, as_tuples=False):
+    """One row per (metabolite, gene pair, gene type) of ``uns["gene_pairs_per_metabolite"]``.
+
+    Ligand-receptor "metabolites" listed in ``uns["LR_database"]`` are relabelled with their
+    pathway name. With ``as_tuples``, complexes become tuples (as in ``uns["gene_pairs_sig"]``);
+    otherwise they keep the type they have in ``uns["gene_pairs"]``.
+    """
+    side = _to_tuple if as_tuples else (lambda x: x)
+    table = pd.DataFrame.from_dict(adata.uns["gene_pairs_per_metabolite"], orient="index")
+    table = table.reset_index().rename(columns={"index": "metabolite"})
+    for column in ["gene_pair", "gene_type"]:
+        table[column] = table[column].apply(lambda arr: [(side(p[0]), side(p[1])) for p in arr])
+    table = pd.concat(
+        [
+            table["metabolite"],
+            table.explode("gene_pair")["gene_pair"],
+            table.explode("gene_type")["gene_type"],
+        ],
+        axis=1,
+    ).reset_index(drop=True)
+
+    if "LR_database" in adata.uns:
+        df_merged = pd.merge(
+            table,
+            adata.uns["LR_database"],
+            left_on="metabolite",
+            right_on="interaction_name",
+            how="left",
+        )
+        LR_df = df_merged.dropna(subset=["pathway_name"])
+        # .loc, not chained `df["metabolite"][mask] = ...`, which is a silent no-op under
+        # pandas 3 copy-on-write. Right-hand side aligns on the shared RangeIndex.
+        lr_mask = table["metabolite"].isin(LR_df["metabolite"])
+        table.loc[lr_mask, "metabolite"] = LR_df["pathway_name"]
+    return table
+
+
+def _gene_pair_dict(table, gene_pairs):
+    """Map each metabolite to the positions in ``gene_pairs`` of its gene pairs in ``table``."""
+    gene_pair_position = _first_index_by_key(gene_pairs)
+    gene_pair_dict = {}
+    for metabolite, group in table.groupby("metabolite"):
+        idxs = (
+            group["gene_pair"]
+            .apply(lambda gp: _pair_position(gene_pair_position, gp))
+            .dropna()
+            .tolist()
+        )
+        idxs = [int(ind) for ind in idxs if ind is not None]
+        if idxs:
+            gene_pair_dict[metabolite] = idxs
+    return gene_pair_dict
 
 
 def compute_cell_communication(
@@ -112,8 +262,12 @@ def compute_cell_communication(
     mean : {'algebraic', 'geometric'}, optional (default: 'algebraic')
         Averaging method for multi-gene interactions.
     check_analytic_null : bool, optional (default: False)
-        Whether to evaluate Z-scores under an analytic null distribution using permutation
-        Z-scores.
+        Whether to evaluate the permutation scores with the parametric (analytic) moments, to
+        check the analytic null (stored in ``uns["ccc_results"]["np"]["analytic_null"]``).
+        Requires ``test="both"``, ``center_counts_for_np_test=True`` and
+        ``layer_key_np_test == layer_key_p_test``, so that both tests use the same
+        standardized values; a `ValueError` is raised otherwise (``test="parametric"`` only
+        warns, as no permutations are run).
     device : torch.device, optional
         PyTorch device to run computations on. Defaults to CUDA if available.
     verbose : bool, optional (default: False)
@@ -125,6 +279,9 @@ def compute_cell_communication(
         interactions are in the database and can track the tested genes themselves, so a
         warning is emitted when it enters the parametric test or the centering of the
         non-parametric test. The default permutation test (no centering) does not use it.
+        The key is stored in ``uns`` and also used by :func:`compute_interacting_cell_scores`.
+        A warning is emitted when it is used with the RESOLVI denoised layer, whose per-cell
+        fractions do not match raw totals.
 
     Returns
     -------
@@ -144,8 +301,6 @@ def compute_cell_communication(
     if verbose:
         print("Starting cell-cell communication analysis...")
 
-    adata.uns["ccc_results"] = {}
-
     if test not in ["both", "parametric", "non-parametric"]:
         raise ValueError(
             'The "test" variable should be one of ["both", "parametric", "non-parametric"].'
@@ -154,13 +309,15 @@ def compute_cell_communication(
     if mean not in ["algebraic", "geometric"]:
         raise ValueError('The "mean" variable should be one of ["algebraic", "geometric"].')
 
-    check_analytic_null_option(check_analytic_null, test)
+    check_analytic_null_option(
+        check_analytic_null,
+        test,
+        center_counts_for_np_test=center_counts_for_np_test,
+        layer_key_p_test=layer_key_p_test,
+        layer_key_np_test=layer_key_np_test,
+    )
 
-    adata.uns["layer_key_p_test"] = layer_key_p_test
-    adata.uns["layer_key_np_test"] = layer_key_np_test
-    adata.uns["model"] = model
-    adata.uns["center_counts_for_np_test"] = center_counts_for_np_test
-    adata.uns["mean"] = mean
+    # Validates umi_counts_obs_key before anything is written to adata.uns.
     set_ccc_umi_counts_obs_key(
         adata,
         umi_counts_obs_key,
@@ -168,7 +325,15 @@ def compute_cell_communication(
         test,
         center_counts_for_np_test,
         "compute_cell_communication",
+        layer_key_p_test,
+        layer_key_np_test,
     )
+    adata.uns["ccc_results"] = {}
+    adata.uns["layer_key_p_test"] = layer_key_p_test
+    adata.uns["layer_key_np_test"] = layer_key_np_test
+    adata.uns["model"] = model
+    adata.uns["center_counts_for_np_test"] = center_counts_for_np_test
+    adata.uns["mean"] = mean
 
     run_cell_communication_analysis(
         adata,
@@ -260,57 +425,8 @@ def run_cell_communication_analysis(
 
     adata.uns["D"] = D.cpu().numpy()
 
-    gene_pairs_per_metabolite = adata.uns["gene_pairs_per_metabolite"]
-
-    metabolite_gene_pair_df = pd.DataFrame.from_dict(
-        gene_pairs_per_metabolite, orient="index"
-    ).reset_index()
-    metabolite_gene_pair_df = metabolite_gene_pair_df.rename(columns={"index": "metabolite"})
-
-    metabolite_gene_pair_df["gene_pair"] = metabolite_gene_pair_df["gene_pair"].apply(
-        lambda arr: [(sub_array[0], sub_array[1]) for sub_array in arr]
-    )
-    metabolite_gene_pair_df["gene_type"] = metabolite_gene_pair_df["gene_type"].apply(
-        lambda arr: [(sub_array[0], sub_array[1]) for sub_array in arr]
-    )
-
-    metabolite_gene_pair_df = pd.concat(
-        [
-            metabolite_gene_pair_df["metabolite"],
-            metabolite_gene_pair_df.explode("gene_pair")["gene_pair"],
-            metabolite_gene_pair_df.explode("gene_type")["gene_type"],
-        ],
-        axis=1,
-    )
-    metabolite_gene_pair_df = metabolite_gene_pair_df.reset_index(drop=True)
-
-    if "LR_database" in adata.uns.keys():
-        LR_database = adata.uns["LR_database"]
-        df_merged = pd.merge(
-            metabolite_gene_pair_df,
-            LR_database,
-            left_on="metabolite",
-            right_on="interaction_name",
-            how="left",
-        )
-        LR_df = df_merged.dropna(subset=["pathway_name"])
-        # .loc, not chained `df["metabolite"][mask] = ...`, which is a silent no-op under
-        # pandas 3 copy-on-write. Right-hand side aligns on the shared RangeIndex.
-        lr_mask = metabolite_gene_pair_df["metabolite"].isin(LR_df["metabolite"])
-        metabolite_gene_pair_df.loc[lr_mask, "metabolite"] = LR_df["pathway_name"]
-
-    gene_pair_position = _first_index_by_key(gene_pairs)
-    gene_pair_dict = {}
-    for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
-        idxs = (
-            group["gene_pair"]
-            .apply(lambda gp: _pair_position(gene_pair_position, gp))
-            .dropna()
-            .tolist()
-        )
-        idxs = [int(ind) for ind in idxs if ind is not None]
-        if idxs:
-            gene_pair_dict[metabolite] = idxs
+    metabolite_gene_pair_df = _metabolite_gene_pair_table(adata)
+    gene_pair_dict = _gene_pair_dict(metabolite_gene_pair_df, gene_pairs)
 
     adata.uns["gene_pair_dict"] = gene_pair_dict
 
@@ -329,38 +445,11 @@ def run_cell_communication_analysis(
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
 
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_ind:
-            if isinstance(idx1, list):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, list):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
-
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
+        counts_1, counts_2 = _pair_counts(counts, gene_pairs_ind, mean)
 
         # Standardize counts
-        from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-        counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-
-        counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
+        counts_1 = _standardize(adata, counts_1, model, num_umi, sample_specific)
+        counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
         WX2t = torch.sparse.mm(weights, counts_2.T)
@@ -432,44 +521,19 @@ def run_cell_communication_analysis(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
 
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_ind:
-            if isinstance(idx1, list):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, list):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
-
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
+        counts_1, counts_2 = _pair_counts(counts, gene_pairs_ind, mean)
 
         if center_counts_for_np_test:
             num_umi = library_size_tensor(adata, counts, cells, device)
-            from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-            counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-
-            counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
+            counts_1 = _standardize(adata, counts_1, model, num_umi, sample_specific)
+            counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         n_cells = counts_1.shape[1]
         same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs], device=device)
 
-        if center_counts_for_np_test and test == "both":
+        # The centered parametric scores are the observed non-parametric scores only when
+        # both tests read the same layer; otherwise score the non-parametric layer.
+        if center_counts_for_np_test and test == "both" and layer_key_np_test == layer_key_p_test:
             adata.uns["ccc_results"]["np"]["gp"]["cs"] = np.array(
                 adata.uns["ccc_results"]["p"]["gp"]["cs"]
             )
@@ -663,7 +727,7 @@ def select_significant_interactions(
 
 def compute_interacting_cell_scores(
     adata: str | AnnData,
-    center_counts_for_np_test: bool | None = False,
+    center_counts_for_np_test: bool | None = None,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None = "both",
     restrict_significance: Literal["gene pairs"]
     | Literal["metabolites"]
@@ -691,19 +755,27 @@ def compute_interacting_cell_scores(
         - ``obsp['weights']``: sparse spatial weight matrix
         - ``uns['ccc_results']`` (for significance filtering)
     center_counts_for_np_test : bool, optional
-        If True, center/normalize counts prior to the non-parametric test.
+        If True, standardize counts with the expression model prior to the non-parametric
+        test. ``None`` (default) uses the value of the last :func:`compute_cell_communication`
+        call (``uns["center_counts_for_np_test"]``, False when absent).
     test : {"parametric", "non-parametric", "both"}
         Which interacting cell score tests to compute.
     restrict_significance : {"gene pairs", "metabolites", "both"}
         Use only significant gene pairs/metabolites from CCC results.
     compute_significance : {"parametric", "non-parametric", "both"}
-        Whether to compute significance (p-values, FDR) in each test.
+        Whether to compute significance (p-values, FDR) in each test. ``None`` computes the
+        scores only.
     M : int, default 1000
         Number of permutations for the non-parametric test.
     seed : int, default 42
         Random seed for permutation reproducibility.
     check_analytic_null : bool, default False
-        If True, evaluate the analytic null distribution during permutations.
+        If True, evaluate the permutation scores with the parametric (analytic) per-cell
+        moments (stored in ``uns["interacting_cell_results"]["np"]["analytic_null"]``).
+        Requires ``test="both"`` and ``compute_significance="both"``, centering
+        (``center_counts_for_np_test=True``, or True in ``uns``) and the same layer for both
+        tests in :func:`compute_cell_communication`; a `ValueError` is raised otherwise, or a
+        warning when no permutations are run.
     device : torch.device
         CPU or GPU device for tensor operations.
     verbose : bool, default False
@@ -713,16 +785,21 @@ def compute_interacting_cell_scores(
     -------
     None
         Results are stored in ``adata.uns['interacting_cell_results']``.
+
+    Notes
+    -----
+    The expression model, mean, layers and library size (``umi_counts_obs_key``) are those of
+    the last :func:`compute_cell_communication` call, read from ``adata.uns``.
     """
     start = time.time()
     device = resolve_device(device)
     if verbose:
         print("Computing gene pair and metabolite scores...")
 
-    adata.uns["interacting_cell_results"] = {}
-
     model = adata.uns["model"]
     mean = adata.uns["mean"]
+    if center_counts_for_np_test is None:
+        center_counts_for_np_test = adata.uns.get("center_counts_for_np_test", False)
 
     if test not in ["both", "parametric", "non-parametric"]:
         raise ValueError(
@@ -749,63 +826,59 @@ def compute_interacting_cell_scores(
             '["both", "parametric", "non-parametric"].'
         )
 
-    # the analytic null is computed with the parametric statistics and checked in the permutations
-    tests_run = (test, compute_significance)
-    check_analytic_null_option(
-        check_analytic_null,
-        "non-parametric"
-        if "non-parametric" in tests_run
-        else ("parametric" if "parametric" in tests_run else "both"),
-    )
-
-    sample_specific = "sample_key" in adata.uns
-
     layer_key_p_test = adata.uns.get("layer_key_p_test", None)
     layer_key_np_test = adata.uns.get("layer_key_np_test", None)
     use_raw = (layer_key_p_test == "use_raw") and (layer_key_np_test == "use_raw")
 
-    gene_pairs = adata.uns.get("gene_pairs", None)
-    gene_pairs_per_metabolite = adata.uns["gene_pairs_per_metabolite"]
-
-    def to_tuple(x):
-        # Recursively convert lists to tuples
-        if isinstance(x, list):
-            return tuple(to_tuple(i) for i in x)
-        return x
-
-    metabolite_gene_pair_df = pd.DataFrame.from_dict(
-        gene_pairs_per_metabolite, orient="index"
-    ).reset_index()
-    metabolite_gene_pair_df = metabolite_gene_pair_df.rename(columns={"index": "metabolite"})
-    metabolite_gene_pair_df["gene_pair"] = metabolite_gene_pair_df["gene_pair"].apply(
-        lambda arr: [(to_tuple(gp[0]), to_tuple(gp[1])) for gp in arr]
-    )
-    metabolite_gene_pair_df["gene_type"] = metabolite_gene_pair_df["gene_type"].apply(
-        lambda arr: [(to_tuple(gt[0]), to_tuple(gt[1])) for gt in arr]
-    )
-    metabolite_gene_pair_df = pd.concat(
-        [
-            metabolite_gene_pair_df["metabolite"],
-            metabolite_gene_pair_df.explode("gene_pair")["gene_pair"],
-            metabolite_gene_pair_df.explode("gene_type")["gene_type"],
-        ],
-        axis=1,
-    ).reset_index(drop=True)
-
-    if "LR_database" in adata.uns:
-        LR_database = adata.uns["LR_database"]
-        df_merged = pd.merge(
-            metabolite_gene_pair_df,
-            LR_database,
-            left_on="metabolite",
-            right_on="interaction_name",
-            how="left",
+    # The analytic null takes the per-cell parametric moments (parametric test with
+    # significance) and evaluates the permutation scores with them (non-parametric test with
+    # significance).
+    if check_analytic_null:
+        runs_perm = test in ("non-parametric", "both") and compute_significance in (
+            "non-parametric",
+            "both",
         )
-        LR_df = df_merged.dropna(subset=["pathway_name"])
-        # .loc, not chained `df["metabolite"][mask] = ...`, which is a silent no-op under
-        # pandas 3 copy-on-write. Right-hand side aligns on the shared RangeIndex.
-        lr_mask = metabolite_gene_pair_df["metabolite"].isin(LR_df["metabolite"])
-        metabolite_gene_pair_df.loc[lr_mask, "metabolite"] = LR_df["pathway_name"]
+        runs_moments = test in ("parametric", "both") and compute_significance in (
+            "parametric",
+            "both",
+        )
+        tests_given = f"test={test!r} and compute_significance={compute_significance!r}"
+        if not runs_perm:
+            warnings.warn(
+                f"check_analytic_null=True has no effect with {tests_given} (no permutations "
+                'are run); use test="both" and compute_significance="both".',
+                UserWarning,
+                stacklevel=2,
+            )
+        elif not runs_moments:
+            raise ValueError(
+                "check_analytic_null=True compares the parametric (analytic) null with the "
+                'permutation null and needs test="both" and compute_significance="both"; with '
+                f"{tests_given} the parametric moments are not computed."
+            )
+        else:
+            check_analytic_null_standardization(
+                center_counts_for_np_test, layer_key_p_test, layer_key_np_test
+            )
+
+    warn_library_size(
+        adata,
+        adata.uns.get("umi_counts_obs_key"),
+        model,
+        test,
+        center_counts_for_np_test,
+        "compute_interacting_cell_scores",
+        layer_key_p_test,
+        layer_key_np_test,
+    )
+
+    adata.uns["interacting_cell_results"] = {}
+
+    sample_specific = "sample_key" in adata.uns
+
+    gene_pairs = adata.uns.get("gene_pairs", None)
+
+    metabolite_gene_pair_df = _metabolite_gene_pair_table(adata, as_tuples=True)
 
     if restrict_significance in ["both", "gene pairs"]:
         cell_com_gp_df = adata.uns["ccc_results"]["cell_com_df_gp_sig"].copy()
@@ -836,6 +909,11 @@ def compute_interacting_cell_scores(
             if _pair_key((g1, g2)) in present_pair_keys:
                 gene_pairs_sig.append((g1, g2))
 
+    if not gene_pairs_sig:
+        raise ValueError(
+            "There are no significant gene pairs to score; check the threshold used in "
+            "select_significant_interactions."
+        )
     adata.uns["gene_pairs_sig"] = gene_pairs_sig
 
     index_of = _gene_index_lookup(genes)
@@ -847,11 +925,7 @@ def compute_interacting_cell_scores(
 
     adata.uns["gene_pairs_sig_ind"] = gene_pairs_sig_ind
 
-    if "barcode_key" in adata.uns:
-        barcode_key = adata.uns["barcode_key"]
-        cells = pd.Series(adata.obs[barcode_key].tolist())
-    else:
-        cells = adata.obs_names if not use_raw else adata.raw.obs_names
+    cells = adata.obs_names if not use_raw else adata.raw.obs_names
 
     # Compute weights
     weights = get_non_redundant_weights(adata).tocoo()
@@ -862,18 +936,7 @@ def compute_interacting_cell_scores(
         device=device,
     )
 
-    gene_pair_sig_position = _first_index_by_key(gene_pairs_sig)
-    gene_pair_dict = {}
-    for metabolite, group in metabolite_gene_pair_df.groupby("metabolite"):
-        idxs = (
-            group["gene_pair"]
-            .apply(lambda gp: _pair_position(gene_pair_sig_position, gp))
-            .dropna()
-            .tolist()
-        )
-        idxs = [int(ind) for ind in idxs if ind is not None]
-        if idxs:
-            gene_pair_dict[metabolite] = idxs
+    gene_pair_dict = _gene_pair_dict(metabolite_gene_pair_df, gene_pairs_sig)
     metabolites = list(gene_pair_dict.keys())
 
     adata.uns["metabolites"] = metabolites
@@ -899,37 +962,10 @@ def compute_interacting_cell_scores(
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
 
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_sig_ind:
-            if isinstance(idx1, tuple):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, tuple):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
+        counts_1, counts_2 = _pair_counts(counts, gene_pairs_sig_ind, mean)
 
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
-
-        from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-        counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-
-        counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
+        counts_1 = _standardize(adata, counts_1, model, num_umi, sample_specific)
+        counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
         WX2t = torch.sparse.mm(weights, counts_2.T)
@@ -951,8 +987,14 @@ def compute_interacting_cell_scores(
             eg2_b = (WX2t + WtX2t).pow(2)
             eg2s_gp = (eg2_a, eg2_b)
 
-            Z_gp, Z_m = compute_p_int_cell_results_no_ct(
-                cs_gp, cs_m, gene_pairs_sig_ind, Wtot2, eg2s_gp, gene_pair_dict
+            Z_gp, Z_m = compute_p_results(
+                cs_gp,
+                cs_m,
+                gene_pairs_sig_ind,
+                Wtot2,
+                eg2s_gp,
+                gene_pair_dict,
+                interacting_cell_scores=True,
             )
 
             Z_gp_np = Z_gp.detach().cpu().numpy()
@@ -1007,44 +1049,19 @@ def compute_interacting_cell_scores(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
 
-        # Prepare counts_1 and counts_2
-        counts_1 = []
-        counts_2 = []
-        for idx1, idx2 in gene_pairs_sig_ind:
-            if isinstance(idx1, tuple):
-                c1 = (
-                    counts[idx1, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx1, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c1 = counts[idx1, :]
-            if isinstance(idx2, tuple):
-                c2 = (
-                    counts[idx2, :].mean(dim=0)
-                    if mean == "algebraic"
-                    else torch.exp(torch.log(counts[idx2, :] + 1e-8).mean(dim=0))
-                )
-            else:
-                c2 = counts[idx2, :]
-            counts_1.append(c1)
-            counts_2.append(c2)
-
-        counts_1 = torch.stack(counts_1)
-        counts_2 = torch.stack(counts_2)
+        counts_1, counts_2 = _pair_counts(counts, gene_pairs_sig_ind, mean)
 
         if center_counts_for_np_test:
             num_umi = library_size_tensor(adata, counts, cells, device)
-            from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-            counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
-
-            counts_2 = standardize_counts(adata, counts_2, model, num_umi, sample_specific)
+            counts_1 = _standardize(adata, counts_1, model, num_umi, sample_specific)
+            counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         n_cells = counts_1.shape[1]
         same_gene_mask = torch.tensor([g1 == g2 for g1, g2 in gene_pairs_sig], device=device)
 
-        if center_counts_for_np_test and test == "both":
+        # The centered parametric scores are the observed non-parametric scores only when
+        # both tests read the same layer; otherwise score the non-parametric layer.
+        if center_counts_for_np_test and test == "both" and layer_key_np_test == layer_key_p_test:
             adata.uns["interacting_cell_results"]["np"]["gp"]["cs"] = np.array(
                 adata.uns["interacting_cell_results"]["p"]["gp"]["cs"]
             )
@@ -1108,13 +1125,14 @@ def compute_interacting_cell_scores(
 
                 if check_analytic_null:
                     # per-cell scores and second moments: the interacting-cell variant
-                    Z_gp_perm, Z_m_perm = compute_p_int_cell_results_no_ct(
+                    Z_gp_perm, Z_m_perm = compute_p_results(
                         (cs_a, cs_b),
                         (cs_m_a, cs_m_b),
                         gene_pairs_sig_ind,
                         Wtot2,
                         eg2s_gp,
                         gene_pair_dict,
+                        interacting_cell_scores=True,
                     )
                     gp_zs_perm_array[:, :, i] = Z_gp_perm
                     gp_pvals_perm_array[:, :, i] = torch.tensor(
@@ -1214,8 +1232,13 @@ def compute_p_results(
     Wtot2: torch.Tensor,
     eg2s_gp: tuple[torch.Tensor, torch.Tensor],
     gene_pair_dict: dict,
+    interacting_cell_scores: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute parametric Z-scores for gene pairs and metabolites."""
+    """Compute parametric Z-scores for gene pairs and metabolites.
+
+    With ``interacting_cell_scores``, the scores and second moments are per cell
+    (cells x gene pairs) instead of one value per gene pair.
+    """
     device = Wtot2.device
 
     # Convert indices
@@ -1227,36 +1250,33 @@ def compute_p_results(
         ],
         device=device,
     )
+    # Gene pairs are the last axis of the per-cell arrays.
+    pair_axis = (slice(None), same_gene_mask) if interacting_cell_scores else same_gene_mask
 
     # Unpack second moments
     EG2_a = eg2s_gp[0].clone()
     EG2_b = eg2s_gp[1].clone()
-    EG2_a[same_gene_mask] = Wtot2
-    EG2_b[same_gene_mask] = Wtot2
+    EG2_a[pair_axis] = Wtot2
+    EG2_b[pair_axis] = Wtot2
 
     stdG_a = torch.sqrt(EG2_a)
     stdG_b = torch.sqrt(EG2_b)
     stdG_a[stdG_a == 0] = 1
     stdG_b[stdG_b == 0] = 1
 
-    # Compute gene-pair Z-scores
-    if isinstance(C_gp, tuple):
-        C_gp_0, C_gp_1 = C_gp
-        z_0 = C_gp_0 / stdG_a
-        z_1 = C_gp_1 / stdG_b
-        mask = torch.abs(z_0) < torch.abs(z_1)
-        Z_gp = torch.where(mask, z_0, z_1)
-        EG2_gp = torch.where(mask, EG2_a, EG2_b)
-    else:
-        C_gp = C_gp
-        z_a = C_gp / stdG_a
-        z_b = C_gp / stdG_b
-        mask = torch.abs(z_a) < torch.abs(z_b)
-        Z_gp = torch.where(mask, z_a, z_b)
-        EG2_gp = torch.where(mask, EG2_a, EG2_b)
+    # Compute gene-pair Z-scores: the side with the smaller |Z| (one score per side when
+    # C_gp is a pair of permutation scores).
+    C_gp_a, C_gp_b = C_gp if isinstance(C_gp, tuple) else (C_gp, C_gp)
+    z_a = C_gp_a / stdG_a
+    z_b = C_gp_b / stdG_b
+    mask = torch.abs(z_a) < torch.abs(z_b)
+    Z_gp = torch.where(mask, z_a, z_b)
+    EG2_gp = torch.where(mask, EG2_a, EG2_b)
 
     # Compute metabolite-level expected variance
-    EG2_m = compute_metabolite_cs(EG2_gp, gene_pair_dict, interacting_cell_scores=False)
+    EG2_m = compute_metabolite_cs(
+        EG2_gp, gene_pair_dict, interacting_cell_scores=interacting_cell_scores
+    )
     if not isinstance(EG2_m, torch.Tensor):
         EG2_m = torch.tensor(EG2_m, device=device, dtype=stats_dtype(device))
 
@@ -1283,64 +1303,10 @@ def compute_p_int_cell_results_no_ct(
     eg2s_gp: tuple[torch.Tensor, torch.Tensor],
     gene_pair_dict: dict,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute interacting-cell parametric results without cell type stratification."""
-    device = Wtot2.device
-
-    # Convert indices
-    same_gene_mask = torch.tensor(
-        [
-            (isinstance(g1, int) and isinstance(g2, int) and g1 == g2)
-            or (isinstance(g1, list) and isinstance(g2, list) and sorted(g1) == sorted(g2))
-            for g1, g2 in gene_pairs_ind
-        ],
-        device=device,
+    """Per-cell parametric Z-scores: :func:`compute_p_results` with interacting cell scores."""
+    return compute_p_results(
+        C_gp, C_m, gene_pairs_ind, Wtot2, eg2s_gp, gene_pair_dict, interacting_cell_scores=True
     )
-
-    # Unpack second moments
-    EG2_a = eg2s_gp[0].clone()
-    EG2_b = eg2s_gp[1].clone()
-    EG2_a[:, same_gene_mask] = Wtot2
-    EG2_b[:, same_gene_mask] = Wtot2
-
-    stdG_a = torch.sqrt(EG2_a)
-    stdG_b = torch.sqrt(EG2_b)
-    stdG_a[stdG_a == 0] = 1
-    stdG_b[stdG_b == 0] = 1
-
-    # Compute gene-pair Z-scores
-    if isinstance(C_gp, tuple):
-        C_gp_0, C_gp_1 = C_gp
-        z_0 = C_gp_0 / stdG_a
-        z_1 = C_gp_1 / stdG_b
-        mask = torch.abs(z_0) < torch.abs(z_1)
-        Z_gp = torch.where(mask, z_0, z_1)
-        EG2_gp = torch.where(mask, EG2_a, EG2_b)
-    else:
-        C_gp = C_gp
-        z_a = C_gp / stdG_a
-        z_b = C_gp / stdG_b
-        mask = torch.abs(z_a) < torch.abs(z_b)
-        Z_gp = torch.where(mask, z_a, z_b)
-        EG2_gp = torch.where(mask, EG2_a, EG2_b)
-
-    # Compute metabolite-level expected variance
-    EG2_m = compute_metabolite_cs(EG2_gp, gene_pair_dict, interacting_cell_scores=True)
-    if not isinstance(EG2_m, torch.Tensor):
-        EG2_m = torch.tensor(EG2_m, device=device, dtype=stats_dtype(device))
-
-    stdG_m = torch.sqrt(EG2_m)
-    stdG_m[stdG_m == 0] = 1
-
-    # Compute metabolite Z-scores
-    if isinstance(C_m, tuple):
-        C_m_0, C_m_1 = C_m
-        z_0 = C_m_0 / stdG_m
-        z_1 = C_m_1 / stdG_m
-        Z_m = torch.where(torch.abs(z_0) < torch.abs(z_1), z_0, z_1)
-    else:
-        Z_m = C_m / stdG_m
-
-    return (Z_gp, Z_m)
 
 
 def get_cell_communication_results(
@@ -1382,9 +1348,7 @@ def get_cell_communication_results(
         counts = counts_from_anndata_for_genes(adata, genes, layer_key_p_test, dense=True)
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, None, device)
-        from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-        counts_std = standardize_counts(adata, counts, model, num_umi, sample_specific)
+        counts_std = _standardize(adata, counts, model, num_umi, sample_specific)
 
         c_values_norm = normalize_values(counts_std, gene_pairs_ind, c_values, D)
         adata.uns["ccc_results"][suffix]["gp"]["cs_norm"] = c_values_norm.cpu().numpy()
@@ -1414,9 +1378,7 @@ def get_cell_communication_results(
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         if adata.uns.get("center_counts_for_np_test", False):
             num_umi = library_size_tensor(adata, counts, None, device)
-            from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
-
-            counts = standardize_counts(adata, counts, model, num_umi, sample_specific)
+            counts = _standardize(adata, counts, model, num_umi, sample_specific)
 
         c_values_norm = normalize_values(counts, gene_pairs_ind, c_values, D)
         adata.uns["ccc_results"][suffix]["gp"]["cs_norm"] = c_values_norm.cpu().numpy()

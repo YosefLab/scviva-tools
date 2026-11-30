@@ -38,7 +38,6 @@ dependencies = [
   "scikit-learn>=1.4",
   "scipy>=1.12",
   "scvi-tools>=1.5",
-  "sparse>=0.14",
   "statsmodels",
   "torch>=2",
   "tqdm>=4.60",

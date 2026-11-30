@@ -208,7 +208,7 @@ def test_bernoulli_test_is_calibrated(adata_bernoulli, level):
 
 
 def test_gene_pair_test_is_calibrated_joint_permutation(adata_joint):
-    _assert_calibrated(_perm_z(adata_joint, "gp"), all_ratios=False)
+    _assert_calibrated(_perm_z(adata_joint, "gp"))
 
 
 def test_metabolite_test_is_calibrated_joint_permutation(adata_joint):

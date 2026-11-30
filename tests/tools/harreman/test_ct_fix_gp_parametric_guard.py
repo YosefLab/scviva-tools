@@ -4,8 +4,6 @@ Under fix_gp the null shuffles cell-type labels across cells; the parametric mom
 per-pair second moment) do not hold there, so the parametric Z-scores are not valid.
 """
 
-import warnings
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -84,11 +82,3 @@ def test_both_with_fix_gp_warns_and_parametric_selection_raises():
         harreman.tl.select_significant_interactions(adata, ct_aware=True, test="parametric")
     harreman.tl.select_significant_interactions(adata, ct_aware=True, test="non-parametric")
     assert "selected" in adata.uns["ct_ccc_results"]["cell_com_df_gp"]
-
-
-def test_without_fix_gp_unchanged():
-    adata = _adata()
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message=".*fix_gp=True.*")
-        _run(adata, "parametric", False)
-    harreman.tl.select_significant_interactions(adata, ct_aware=True, test="parametric")

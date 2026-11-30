@@ -15,6 +15,7 @@ from tqdm import tqdm
 from scviva.tools.harreman._data import harreman_data_hash, harreman_data_url
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
+    library_size_from_obs,
     warn_restricted_num_umi,
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
@@ -23,6 +24,9 @@ from scviva.utils import resolve_device, stats_dtype
 from . import models
 
 METABOLIC_GENES_DIR = "metabolic_genes"
+
+# Expression models accepted by center_counts_torch
+MODELS = ("danb", "bernoulli", "normal", "none")
 
 # CPU gene blocks are sized so each (genes x cells) dense block holds ~this many values
 _BLOCK_ELEMS = 2**22
@@ -92,9 +96,9 @@ def compute_local_autocorrelation(
     database_varm_key : str, optional
         Key in `adata.varm` used for filtering genes that are part of the transporter or
         ligand-receptor database.
-    model : str, optional
-        Normalization model to use for centering gene expression. Options include "none",
-        "normal", "bernoulli", or "danb".
+    model : {"danb", "bernoulli", "normal", "none"}
+        Normalization model to use for centering gene expression. Required: the default
+        `None` raises a `ValueError`.
     genes : list, optional
         List of gene names to include in the analysis. If `None`, all genes are used or
         selected via metabolic/pathway filters.
@@ -108,7 +112,8 @@ def compute_local_autocorrelation(
         sum over the analysed genes. When the analysis is restricted by `genes`,
         `use_metabolic_genes` or `database_varm_key`, that sum covers only those genes and
         can differ substantially from the full library size, so a warning is emitted; pass
-        e.g. ``"total_counts"`` to use the full library size.
+        e.g. ``"total_counts"`` to use the full library size. A missing key raises a
+        `KeyError`.
     permutation_test : bool, optional (default: False)
         Whether to compute an empirical p-value and null distribution by permuting the data.
     M : int, optional (default: 1000)
@@ -132,6 +137,13 @@ def compute_local_autocorrelation(
         The results are stored in `adata.uns["gene_autocorrelation_results"]` as a DataFrame.
     """
     start = time.time()
+
+    # Validate before anything is written to adata
+    if model not in MODELS:
+        raise ValueError(f"model must be one of {MODELS}, got {model!r}.")
+    if umi_counts_obs_key is not None and umi_counts_obs_key not in adata.obs:
+        raise KeyError(f"umi_counts_obs_key {umi_counts_obs_key!r} not found in adata.obs.")
+
     if verbose:
         print("Computing local autocorrelation...")
 
@@ -150,7 +162,7 @@ def compute_local_autocorrelation(
     sample_specific = "sample_key" in adata.uns
 
     # Gene selection
-    restricted_genes = genes is not None or use_metabolic_genes or database_varm_key is not None
+    all_genes = adata.raw.var.index if layer_key == "use_raw" else adata.var_names
     if use_metabolic_genes and genes is None:
         genes = pd.Index(load_metabolic_genes(species)).intersection(adata.var_names)
     elif database_varm_key is not None and genes is None:
@@ -158,9 +170,11 @@ def compute_local_autocorrelation(
         metab_matrix = source.varm[database_varm_key]
         genes = metab_matrix.loc[(metab_matrix != 0).any(axis=1)].index
     elif genes is None:
-        genes = adata.raw.var.index if layer_key == "use_raw" else adata.var_names
+        genes = all_genes
     else:
         genes = pd.Index(genes)
+    # Only a strict subset of the genes changes the per-cell sum used as library size
+    restricted_genes = len(all_genes.difference(genes)) > 0
 
     # Load counts
     counts = counts_from_anndata_for_genes(adata, genes, layer_key)
@@ -187,9 +201,9 @@ def compute_local_autocorrelation(
     num_umi = (
         np.asarray(counts.sum(axis=0)).ravel()
         if umi_counts_obs_key is None
-        else np.asarray(adata.obs[umi_counts_obs_key])
+        else library_size_from_obs(adata, umi_counts_obs_key)
     )
-    if restricted_genes and umi_counts_obs_key is None and model not in (None, "none"):
+    if restricted_genes and umi_counts_obs_key is None and model != "none":
         warn_restricted_num_umi(
             adata, "compute_local_autocorrelation", f"{len(genes)} analysed genes"
         )
@@ -212,9 +226,9 @@ def compute_local_autocorrelation(
     weights = _to_torch_csr(weights, dtype, device)
 
     def _block_auto_correlation(start):
-        x = counts[start : start + block]
-        x = torch.tensor(x.toarray() if sp.issparse(x) else x, dtype=dtype, device=device)
-        x = standardize_counts(adata, x, model, num_umi, sample_specific, inplace=True)
+        x = standardize_block(
+            adata, counts[start : start + block], model, num_umi, sample_specific, dtype, device
+        )
         WXt = _spmm(weights, x.T)
         G = (x.T * WXt).sum(dim=0)
         G_max = _half_sum_sq_times_degree(x, D)
@@ -329,7 +343,7 @@ def compute_gene_autocorrelation_results(
 
             if check_analytic_null:
                 # Compute G_max for permuted data
-                G_perm_max = 0.5 * torch.sum(X_perm**2 * D.unsqueeze(0), dim=1)
+                G_perm_max = _half_sum_sq_times_degree(X_perm, D)
                 stats_perm = compute_autocor_Z_scores_torch(G_perm, G_perm_max, Wtot2)
                 ac_zs_perm_array[:, i] = stats_perm["Z"].half()
                 ac_pvals_perm_array[:, i] = torch.tensor(
@@ -385,10 +399,11 @@ def _half_sum_sq_times_degree(x, D):
 # block, W @ x^T, and one product/centering temporary, plus slack for the float32 densify.
 _CHUNK_VECTORS_PER_GENE = 4
 
-# Default per-block budget for gene-chunked pairwise correlation. On the 952k-bead Slide-seq
-# colon (2,868 genes) it takes the pairwise peak from 107 GB to ~30 GB for ~20% more time;
-# smaller budgets add per-block overhead (0.5-1 GB were up to 1.7x slower in an autocorrelation
-# sweep) and 8 GB was no faster.
+# Default per-block budget for gene-chunked pairwise correlation (compute_local_correlation
+# only; autocorrelation blocks are sized by _BLOCK_ELEMS). On the 952k-bead Slide-seq colon
+# (2,868 genes) the pairwise step went from 109 GB / 158 s to 32 GB / 80 s together with the
+# other Hotspot memory changes of 0.1.9; smaller budgets add per-block overhead (0.5-1 GB
+# were up to 1.7x slower) and 8 GB was no faster.
 DEFAULT_CHUNK_MEMORY_GB = 4.0
 
 
@@ -457,8 +472,8 @@ def center_counts_torch(counts, num_umi, model, inplace=False):
     torch.Tensor of shape [genes, cells]
         Centered counts.
     """
-    if model not in ("bernoulli", "danb", "normal", "none"):
-        raise ValueError(f"Unsupported model type: {model}")
+    if model not in MODELS:
+        raise ValueError(f"model must be one of {MODELS}, got {model!r}.")
     if not inplace:
         counts = counts.clone()
     n_genes, n_cells = counts.shape
@@ -481,7 +496,8 @@ def center_counts_torch(counts, num_umi, model, inplace=False):
     elif model == "danb":
         tj = counts.sum(dim=1, keepdim=True)  # [genes, 1]
         total = num_umi.sum()
-        mu = tj * num_umi / total  # [genes, cells]
+        mu = torch.mul(tj, num_umi)  # [genes, cells]
+        mu.div_(total)
         counts.sub_(mu)  # diff
         var_gene = torch.empty(n_genes, dtype=counts.dtype, device=counts.device)
         for a, b in chunks:
@@ -546,6 +562,8 @@ def standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=F
     With ``inplace=True`` the input tensor is overwritten (see :func:`center_counts_torch`).
     """
     if sample_specific:
+        if not inplace:
+            counts = counts.clone()
         sample_key = adata.uns["sample_key"]
         for sample in adata.obs[sample_key].unique():
             subset = np.where(adata.obs[sample_key] == sample)[0]
@@ -556,3 +574,9 @@ def standardize_counts(adata, counts, model, num_umi, sample_specific, inplace=F
         counts = center_counts_torch(counts, num_umi, model, inplace=inplace)
 
     return counts
+
+
+def standardize_block(adata, x, model, num_umi, sample_specific, dtype, device):
+    """Densify a (sparse or dense) [genes, cells] block and center it in place."""
+    x = torch.tensor(x.toarray() if sp.issparse(x) else x, dtype=dtype, device=device)
+    return standardize_counts(adata, x, model, num_umi, sample_specific, inplace=True)

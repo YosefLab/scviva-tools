@@ -57,8 +57,10 @@ def apply_gene_filtering(
         If True, filters genes based on differential expression between each cell type and the
         rest.
     umi_counts_obs_key : str, optional
-        Key in `adata.obs` with total UMI counts per cell. If `None`, inferred from the
-        expression matrix.
+        Key in `adata.obs` with the per-cell library size used by the expression model of the
+        autocorrelation filter (e.g. ``"total_counts"``). If `None`, the library size is the
+        per-cell sum over the database genes only, and a warning is emitted when that is a
+        subset of the genes and ``model`` is not ``"none"``.
     device : torch.device, optional
         Device to use for computation (e.g., CUDA or CPU). Defaults to GPU if available.
     verbose : bool, optional (default: False)
@@ -520,8 +522,9 @@ def compute_gene_pairs(
             gene_pairs_per_metabolite[metabolite]["gene_pair"].append((var1, var2))
             gene_pairs_per_metabolite[metabolite]["gene_type"].append((type1, type2))
 
-            if _pair_key((var1, var2)) not in gene_pair_keys:
-                gene_pair_keys.add(_pair_key((var1, var2)))
+            pair_key = _pair_key((var1, var2))
+            if pair_key not in gene_pair_keys:
+                gene_pair_keys.add(pair_key)
                 gene_pairs.append((var1, var2))
                 if ct_specific:
                     for ct1, ct2 in cell_type_pairs:

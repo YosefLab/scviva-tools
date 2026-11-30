@@ -35,7 +35,11 @@ def test_auto_2d_is_the_ball_tree_graph():
     knn.compute_knn_graph(a, compute_neighbors_on_key="emb", n_neighbors=8, use_gpu=False)
     ref = NearestNeighbors(n_neighbors=9, algorithm="ball_tree").fit(a.obsm["emb"])
     ref = ref.kneighbors_graph(a.obsm["emb"], mode="distance")
+    ref.setdiag(0)  # the query's self entries are not stored in obsp["distances"]
+    ref.eliminate_zeros()
     got = sp.csr_matrix(a.obsp["distances"])
+    assert np.all(got.diagonal() == 0)
+    assert np.all(np.diff(got.indptr) == 8)
     assert (got != ref).nnz == 0
 
 
@@ -55,20 +59,20 @@ def test_auto_latent_matches_exact_tree_neighbours():
     )
 
 
-@pytest.mark.parametrize("n_samples", [1, 2])
-def test_pynndescent_graph(n_samples):
-    k = 15
+# ~15 s, almost all numba JIT compilation of pynndescent (paid once per process, whatever the
+# data size), hence optional; one parametrization with samples covers the per-sample path too.
+@pytest.mark.optional
+def test_pynndescent_graph():
+    k, n_samples = 15, 2
     a = _adata(n=3000, d=10, n_samples=n_samples)
     kw = {"compute_neighbors_on_key": "emb", "n_neighbors": k, "use_gpu": False, "random_state": 0}
-    if n_samples > 1:
-        kw["sample_key"] = "sample"
+    kw["sample_key"] = "sample"
     knn.compute_knn_graph(a, algorithm="pynndescent", **kw)
     w = sp.csr_matrix(a.obsp["weights"])
     assert np.all(np.diff(w.indptr) == k)
     assert np.all(w.diagonal() == 0)
-    if n_samples > 1:
-        rows, cols = w.nonzero()
-        assert np.all(a.obs["sample"].to_numpy()[rows] == a.obs["sample"].to_numpy()[cols])
+    rows, cols = w.nonzero()
+    assert np.all(a.obs["sample"].to_numpy()[rows] == a.obs["sample"].to_numpy()[cols])
     exact = _adata(n=3000, d=10, n_samples=n_samples)
     knn.compute_knn_graph(exact, algorithm="brute", **kw)
     approx_sets, exact_sets = _neighbour_sets(w), _neighbour_sets(exact.obsp["weights"])
@@ -93,3 +97,79 @@ def test_invalid_algorithm_combinations():
             use_gpu=False,
             algorithm="pynndescent",
         )
+
+
+def test_use_gpu_true_requires_auto_algorithm():
+    with pytest.raises(ValueError, match="use_gpu=True requires algorithm='auto'"):
+        knn.compute_knn_graph(
+            _adata(),
+            compute_neighbors_on_key="emb",
+            n_neighbors=5,
+            use_gpu=True,
+            algorithm="brute",
+        )
+
+
+def _record_gpu(monkeypatch, result):
+    """Replace _gpu_neighbors; ``result(coords, n_neighbors)`` gives its return value."""
+    calls = []
+
+    def fake(coords, n_neighbors=None, neighborhood_radius=None):
+        calls.append(len(coords))
+        return result(coords, n_neighbors)
+
+    monkeypatch.setattr(knn, "_gpu_neighbors", fake)
+    return calls
+
+
+@pytest.mark.parametrize("sample_key", [None, "sample"])
+def test_gpu_dispatch(monkeypatch, sample_key):
+    k = 6
+    kw = {"compute_neighbors_on_key": "emb", "n_neighbors": k, "sample_key": sample_key}
+    cpu = _adata(n_samples=2)
+    knn.compute_knn_graph(cpu, use_gpu=False, **kw)
+
+    # GPU result (k + 1 candidates incl. self, as cuML returns) is trimmed like the CPU one
+    def exact(coords, n):
+        nn = NearestNeighbors(n_neighbors=n + 1).fit(coords)
+        return nn.kneighbors_graph(coords, mode="distance")
+
+    calls = _record_gpu(monkeypatch, lambda c, n: exact(c, n).tocsr())
+    a = _adata(n_samples=2)
+    knn.compute_knn_graph(a, use_gpu=None, **kw)
+    assert calls
+    assert (sp.csr_matrix(a.obsp["weights"]) != sp.csr_matrix(cpu.obsp["weights"])).nnz == 0
+
+    # GPU unavailable: falls back to the CPU with use_gpu=None, raises with use_gpu=True
+    calls = _record_gpu(monkeypatch, lambda c, n: None)
+    a = _adata(n_samples=2)
+    knn.compute_knn_graph(a, use_gpu=None, **kw)
+    assert calls
+    assert (sp.csr_matrix(a.obsp["weights"]) != sp.csr_matrix(cpu.obsp["weights"])).nnz == 0
+    with pytest.raises(RuntimeError, match="GPU neighbor computation failed"):
+        knn.compute_knn_graph(_adata(n_samples=2), use_gpu=True, **kw)
+
+    # an explicit CPU algorithm never takes the GPU path, and is validated before any search
+    calls = _record_gpu(monkeypatch, lambda c, n: pytest.fail("GPU path taken"))
+    knn.compute_knn_graph(_adata(n_samples=2), use_gpu=None, algorithm="kd_tree", **kw)
+    with pytest.raises(ValueError, match="algorithm must be one of"):
+        knn.compute_knn_graph(_adata(n_samples=2), use_gpu=None, algorithm="annoy", **kw)
+    assert not calls
+
+
+@pytest.mark.parametrize("error", [MemoryError, ValueError, RuntimeError, ImportError])
+def test_gpu_neighbors_returns_none_on_failure(monkeypatch, error):
+    import sys
+    import types
+
+    def fail(*args, **kwargs):
+        raise error("simulated GPU failure")
+
+    cupy = types.ModuleType("cupy")
+    cupy.asarray = fail
+    cuml = types.ModuleType("cuml")
+    cuml_neighbors = types.ModuleType("cuml.neighbors")
+    cuml_neighbors.NearestNeighbors = object
+    for name, mod in (("cupy", cupy), ("cuml", cuml), ("cuml.neighbors", cuml_neighbors)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    assert knn._gpu_neighbors(np.zeros((5, 2)), n_neighbors=2) is None

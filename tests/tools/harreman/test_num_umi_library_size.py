@@ -14,10 +14,12 @@ import pandas as pd
 import pytest
 from anndata import AnnData
 
+from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
 from scviva.tools.harreman.hotspot import compute_local_autocorrelation
 from scviva.tools.harreman.tools.cell_communication import (
     compute_cell_communication,
     compute_gene_pairs,
+    compute_interacting_cell_scores,
 )
 from scviva.tools.harreman.tools.knn import compute_knn_graph
 
@@ -102,17 +104,11 @@ def test_ccc_obs_key_makes_z_independent_of_database(data, model):
         np.testing.assert_allclose(
             _pair_z(small, *pair), _pair_z(large, *pair), rtol=1e-6, atol=1e-8
         )
-
-
-def test_ccc_obs_key_planted_pair_found_and_null_pair_not_inflated(data):
-    # Default with the 2-pair database: normal gives the planted pair Z=-1.16, danb gives the
-    # null pair Z=9.93.
-    X, xy = data
-    for model in ["normal", "danb"]:
-        ad = _adata(X, xy, n_pairs=2)
-        _ccc(ad, model, umi_counts_obs_key="total_counts")
-        assert _pair_z(ad, "gene0", "gene1") > 5
-        assert abs(_pair_z(ad, "gene2", "gene3")) < 3
+    # The planted pair is found and the null pair is not inflated. With the default library
+    # size and the 2-pair database, normal gave the planted pair Z=-1.16 and danb the null
+    # pair Z=9.93.
+    assert _pair_z(small, "gene0", "gene1") > 5
+    assert abs(_pair_z(small, "gene2", "gene3")) < 3
 
 
 def test_ccc_obs_key_on_gene_subset_and_missing_key(data):
@@ -146,6 +142,72 @@ def test_ccc_no_warning_for_model_none_or_np_only(data):
         warnings.simplefilter("always")
         compute_cell_communication(ad, model="danb", test="non-parametric", M=20, device="cpu")
     assert not [w for w in rec if "library size" in str(w.message)]
+
+
+def _pair_index(ad, ligand, receptor):
+    return next(
+        i for i, gp in enumerate(ad.uns["gene_pairs"]) if tuple(np.ravel(gp)) == (ligand, receptor)
+    )
+
+
+def _ics(ad):
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        compute_interacting_cell_scores(
+            ad,
+            test="parametric",
+            restrict_significance=None,
+            compute_significance="parametric",
+            device="cpu",
+        )
+    return [w for w in rec if "library size" in str(w.message)]
+
+
+def test_ccc_obs_key_used_by_results_and_interacting_cell_scores(data):
+    # The key stored by compute_cell_communication also sets the library size of the result
+    # tables (C_norm_p) and of compute_interacting_cell_scores: both become independent of
+    # the rest of the database.
+    X, xy = data
+    small, large = _adata(X, xy, n_pairs=2), _adata(X, xy, n_pairs=50)
+    for ad in (small, large):
+        _ccc(ad, "danb", umi_counts_obs_key="total_counts")
+        assert _ics(ad) == []
+    i_small, i_large = (_pair_index(ad, "gene2", "gene3") for ad in (small, large))
+    np.testing.assert_allclose(
+        small.uns["ccc_results"]["cell_com_df_gp"]["C_norm_p"].iloc[i_small],
+        large.uns["ccc_results"]["cell_com_df_gp"]["C_norm_p"].iloc[i_large],
+        rtol=1e-6,
+    )
+    ics_small = small.uns["interacting_cell_results"]["p"]["gp"]
+    ics_large = large.uns["interacting_cell_results"]["p"]["gp"]
+    for key in ["cs", "Z"]:
+        np.testing.assert_allclose(
+            ics_small[key][:, i_small], ics_large[key][:, i_large], rtol=1e-6, atol=1e-8
+        )
+
+
+def test_interacting_cell_scores_default_warns(data):
+    X, xy = data
+    ad = _adata(X, xy, n_pairs=2)
+    _ccc(ad, "danb")
+    assert len(_ics(ad)) == 1
+
+
+def test_ccc_obs_key_with_denoised_layer_warns(data):
+    # The RESOLVI denoised layer holds per-cell fractions: raw obs totals do not match it.
+    X, xy = data
+    ad = _adata(X, xy, n_pairs=2)
+    ad.layers[HARREMAN_DENOISED_LAYER] = X / X.sum(axis=1, keepdims=True)
+    compute_gene_pairs(ad, ct_specific=False)
+    with pytest.warns(UserWarning, match="normalized expression"):
+        compute_cell_communication(
+            ad,
+            layer_key_p_test=HARREMAN_DENOISED_LAYER,
+            model="normal",
+            test="parametric",
+            umi_counts_obs_key="total_counts",
+            device="cpu",
+        )
 
 
 # ---------------------------------------------------------------- Hotspot

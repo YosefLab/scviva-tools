@@ -1,3 +1,4 @@
+import os
 import time
 
 import anndata
@@ -57,6 +58,9 @@ def counts_from_anndata_for_genes(adata, genes, layer_key=None, dense=False, cel
     return counts[gene_idx]
 
 
+# Package root (``.../scviva/``): frames below it are skipped when attributing warnings
+_SCVIVA_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))) + os.sep
+
 _LIBRARY_SIZE_OBS_KEYS = ("total_counts", "n_counts", "nCount_RNA", "nCount_Spatial")
 
 
@@ -77,6 +81,10 @@ def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
     Called when the analysed genes are a subset and no ``umi_counts_obs_key`` was given.
     The results are unchanged; the warning points to ``umi_counts_obs_key`` for the full
     library size, naming a usual library-size column of ``adata.obs`` if there is one.
+
+    The warning is attributed to the first caller outside the scviva package (e.g. the user's
+    ``HarremanAnalysis.hs.*`` call, not the accessor), however deep the internal call chain;
+    ``stacklevel`` is kept for backward compatibility and ignored.
     """
     import warnings
 
@@ -88,7 +96,7 @@ def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
     )
     key = next((k for k in _LIBRARY_SIZE_OBS_KEYS if k in adata.obs), None)
     msg += f" (e.g. umi_counts_obs_key={key!r})." if key is not None else "."
-    warnings.warn(msg, UserWarning, stacklevel=stacklevel)
+    warnings.warn(msg, UserWarning, skip_file_prefixes=(_SCVIVA_DIR,))
 
 
 def setup_anndata(

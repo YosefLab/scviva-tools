@@ -91,6 +91,8 @@ def test_compute_cell_communication_golden(golden_snapshots):
 
 
 def test_compute_ct_cell_communication_golden(golden_snapshots):
+    """compute_ct_cell_communication (which runs run_ct_cell_communication_analysis): the
+    parametric gene-pair scores and the per-cell-type-pair node degrees uns["D"]."""
     adata = _ccc_ready_adata(ct_specific=True)
     compute_ct_cell_communication(
         adata,

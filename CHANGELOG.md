@@ -91,6 +91,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HarremanAnalysis.setup(spot_diameter=...)` is deprecated and has no effect (it warns): the
   value was stored but never used. A spot diameter is only used by `setup_deconv_adata`.
 
+- Harreman `check_analytic_null=True` (in {func}`scviva.tl.harreman.tl.compute_cell_communication`,
+  {func}`scviva.tl.harreman.tl.compute_ct_cell_communication` and
+  `compute_interacting_cell_scores`) now requires `center_counts_for_np_test=True` and the same
+  `layer_key_p_test` and `layer_key_np_test`, and raises a `ValueError` otherwise: the permuted
+  scores are compared with the moments of the standardized parametric values, so the check is only
+  meaningful on those values. In `compute_interacting_cell_scores` it also requires `test="both"`
+  and `compute_significance="both"`, and warns when no permutations run.
+- `compute_interacting_cell_scores` and `compute_ct_interacting_cell_scores` default
+  `center_counts_for_np_test` to `None`, which uses the value of the last cell-cell communication
+  call. Before, a centered `compute_cell_communication` was followed by uncentered interacting cell
+  scores unless the argument was repeated. Both also warn about the gene-pair library size as
+  `compute_cell_communication` does, and using `umi_counts_obs_key` with the RESOLVI denoised layer
+  (per-cell fractions, not counts) now warns.
+- `HarremanAnalysis.compute_cell_communication` forwards `center_counts_for_np_test`,
+  `check_analytic_null` and `subset_gene_pairs`, and in `mode="cell_type"` also
+  `subset_metabolites` and `fix_gp`; `HarremanAnalysis.compute_interacting_cell_scores` forwards
+  `compute_significance`, `center_counts_for_np_test` and `check_analytic_null`. Arguments a mode
+  cannot use raise or warn instead of being dropped silently.
+- {func}`scviva.tl.harreman.hs.compute_local_correlation` with `permutation_test=True` runs each
+  permutation over the same gene blocks as the observed statistic, so `gene_chunk_size` and
+  `chunk_memory_gb` also bound the memory of the permutation test. Single-pass results are
+  unchanged; chunked permuted statistics agree to round-off.
+- `calculate_super_module_scores` builds the graph operators once per call instead of once per
+  super-module, and the danb centering allocates one fewer genes x cells temporary; results are
+  unchanged.
+- `compute_ct_cell_communication` uses less memory and work in its permutation loop: the
+  three-dimensional weight tensor is no longer built (D and the second moments come from the
+  per-pair blocks) and loop-invariant work is done once. Results are unchanged.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` uses the GPU neighbor search (cuML;
+  `rapids_singlecell` is no longer required) only with `algorithm="auto"`; `use_gpu=True` with
+  another algorithm raises, `algorithm` is validated before any work, and more GPU failures (out of
+  memory, `ValueError`) fall back to the CPU. Unweighted `obsp["weights"]` is a `csr_matrix` like
+  the weighted and tree graphs, and kNN `obsp["distances"]` no longer stores self entries.
+- `get_ct_cell_communication_results` no longer takes `genes` and `cells` (both were ignored).
+  With `fix_gp=True` and `test="both"`, the parametric statistics, which are documented as invalid
+  under that null, now use the default null.
+
 ### Fixed
 
 - `scviva.tl.vision.rank_genes_groups` with the Wilcoxon test (the default, used by
@@ -216,7 +253,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expression, and was undefined for signature scores (z-scores, which can be negative), numeric
   `adata.obs` columns with negative values and raw protein counts. For these tables the column
   now holds the difference of the group means (group minus rest). Numeric `adata.obs` columns are
-  no longer log-transformed for this comparison, which does not change the rank-based test.
+  no longer log-transformed for this comparison, which does not change the rank-based test for
+  values above -1.
   `scviva.tools.vision.rank_genes_groups` has a new argument `log_transformed` (default `True`)
   that selects this; gene-level differential expression is unchanged.
 - `compute_interacting_cell_scores(check_analytic_null=True)` failed with an `IndexError` on
@@ -225,6 +263,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HarremanAnalysis.compute_interacting_cell_scores(mode="cell_type")` silently ignored
   `n_permutations` and `seed`; the cell-type-aware scores have no permutation step. Passing
   them now warns. In standard mode the defaults are unchanged (1000 and 42).
+
+- `compute_ct_cell_communication` and `compute_ct_interacting_cell_scores` summed another
+  cell-type pair's gene pairs into a metabolite score when `uns["cell_type_pairs"]` and
+  `uns["gene_pairs_per_ct_pair"]` differed in order or keys (e.g. after trimming the cell-type
+  pairs, or when `subset_gene_pairs` left a cell-type pair without gene pairs, which also raised a
+  `KeyError`). On CPU the masking also overwrote the gene-pair scores stored in `adata.uns`. The
+  default pipeline, where both come from `compute_gene_pairs`, was not affected.
+- With `fix_ct=None`, the parametric variance of a gene pair in a same-type cell-type pair (t, t)
+  left out the reversed-edge term that the metabolite variance includes, so Z was too large by up
+  to sqrt(2) for homomeric or co-expressed pairs (e.g. Z -2.65 instead of -1.87 for a pair whose
+  permutation Z is -1.80). Z of pairs between different cell types is unchanged.
+- `compute_ct_cell_communication` and `compute_ct_interacting_cell_scores` raised an `IndexError`
+  with `sample_key` when a cell type was in no cell-type pair; centered non-parametric interacting
+  cell scores are standardized within cell types, so they no longer depend on `test`.
+- Invalid options (`model`, a missing `umi_counts_obs_key`, the analytic-null requirements) are
+  checked before anything is written to `adata` in `compute_local_autocorrelation`,
+  `compute_cell_communication` and `compute_ct_cell_communication`. The default `model=None` of
+  `compute_local_autocorrelation` raises a clear `ValueError` (it failed later before), and
+  `umi_counts_obs_key` is read as float64 there as in cell-cell communication.
+- The restricted-library-size `UserWarning` is no longer emitted when the analysed genes are all
+  of `var_names`, and it points at the user's call instead of scviva internals.
+- `get_non_redundant_weights` could return a stale folded graph after `obsp["weights"]` was
+  edited in place (reordered values, moved rows). The cache now hashes the full content and returns
+  a read-only matrix.
+- `compute_knn_graph(sample_key=None)` and `HarremanAnalysis.setup(sample_key=None)` remove a
+  `sample_key` left by an earlier call, which made every statistic center per sample.
+- `compute_knn_graph` no longer recomputes `obsp["weights"]` from an `obsp["distances"]` it did
+  not build (e.g. from `sc.pp.neighbors`, overwriting the weights of a `tree`); a
+  `distances_obsp_key` missing from `obsp` raises a `KeyError`.
+- Exact kNN (scikit-learn, cuML) gave `n_neighbors + 1` neighbors to cells with more than
+  `n_neighbors` others at the same coordinates (e.g. deconvolved cells at a spot centroid); every
+  cell now has exactly `n_neighbors`, as with pynndescent.
+- `compute_neighbors_from_distances(sample_key=...)` keeps explicit zero distances (cells at
+  identical coordinates), as without `sample_key`, and the intra-spot distances of deconvolved
+  cells are set to `spot_diameter / 2` in `compute_neighbors` too (they were added to the existing
+  distance).
+- VISION Wilcoxon `scores` are the AUC U / (n1 n2) in [0, 1], as in R VISION (`matrix_wilcox`)
+  and `scipy.stats.mannwhitneyu`. They were the rank sum divided by n1 n2, without subtracting
+  n1 (n1 + 1) / 2 (perfectly separated groups of 10 scored 1.55 and 0.55). The ranking of features
+  within a group and the p-values are unchanged.
+- `integrate_vision_hotspot_results` no longer emits a log2 `RuntimeWarning` for signature/module
+  pairs that share no gene (the value stays `-inf`, with p-value 1).
+- With `center_counts_for_np_test=True` and `test="both"`, the observed non-parametric scores
+  of `compute_cell_communication`, `compute_ct_cell_communication` and both interacting-cell-score
+  functions were copied from the parametric test even when `layer_key_np_test` differed from
+  `layer_key_p_test`, so they did not match the permutations of the non-parametric layer. They are
+  now scored on the non-parametric layer; results with the same layer for both tests are unchanged.
+- `compute_interacting_cell_scores` on a deconvolution AnnData (`uns["barcode_key"]`) passed the
+  spot barcodes as cell labels and failed with a `KeyError`; with no significant gene pair it now
+  raises a clear `ValueError` instead of a torch error.
+
+### Removed
+
+- The `sparse` (pydata) dependency, used only for intermediate objects in the kNN graph code.
 
 ## [0.1.8] - 2026-10-28
 

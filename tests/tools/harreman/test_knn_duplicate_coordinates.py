@@ -96,3 +96,36 @@ def test_weighted_all_coincident_neighbours_are_finite():
     w = sp.csr_matrix(adata.obsp["weights"])
     assert np.all(np.isfinite(w.data))
     assert w[0, 1] > 0
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("algorithm", ["auto", "brute", "kd_tree"])
+@pytest.mark.parametrize("sample_key", [None, "cond"])
+def test_knn_more_than_k_plus_one_coincident_cells(algorithm, sample_key, weighted):
+    # 8 cells at one point and k = 3: an exact query's k + 1 zero-distance candidates need not
+    # include the cell itself, which used to leave k + 1 neighbours on those rows
+    k = 3
+    xy = np.zeros((12, 2))
+    xy[8:] = np.random.default_rng(0).uniform(10, 20, (4, 2))
+    obs = pd.DataFrame({"cond": ["s0"] * 12}, index=[f"c{i}" for i in range(12)])
+    adata = ad.AnnData(X=sp.csr_matrix((12, 2)), obs=obs, obsm={"spatial": xy})
+    knn.compute_knn_graph(
+        adata,
+        compute_neighbors_on_key="spatial",
+        n_neighbors=k,
+        weighted_graph=weighted,
+        sample_key=sample_key,
+        algorithm=algorithm,
+        use_gpu=False,
+    )
+    d = sp.csr_matrix(adata.obsp["distances"])
+    w = sp.csr_matrix(adata.obsp["weights"])
+    assert np.all(np.diff(d.indptr) == k)
+    assert np.all(np.diff(w.indptr) == k)
+    assert np.all(d.diagonal() == 0)
+    assert np.all(w.diagonal() == 0)
+    # the coincident cells' neighbours are other coincident cells, at distance 0
+    for i in range(8):
+        nbrs = d.indices[d.indptr[i] : d.indptr[i + 1]]
+        assert np.all(nbrs < 8)
+        assert np.all(d.data[d.indptr[i] : d.indptr[i + 1]] == 0)

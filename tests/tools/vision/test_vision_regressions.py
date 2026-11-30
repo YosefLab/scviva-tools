@@ -271,31 +271,40 @@ def test_split_signed_signatures_applies_min_signature_genes():
     assert (completed_sig["mixed_DOWN"] < 0).sum() == 2
     pd.testing.assert_series_equal(completed_sig["mixed_UP"], sig["mixed_UP"])
 
-    # also when only the down half was kept by an earlier call
-    adata.varm["signatures"] = sig.rename(columns={"mixed_UP": "mixed_DOWN"})
-    vision_signature.split_signed_signatures(adata, min_signature_genes=5)
-    assert adata.varm["signatures"].columns.is_unique
+    # also when only the down half was kept by an earlier call: the up half is added, the
+    # existing down half is left as is
+    down_only = completed.copy()
+    down_only.varm["signatures"] = completed_sig.drop(columns="mixed_UP")
+    vision_signature.split_signed_signatures(down_only, min_signature_genes=5)
+    down_only_sig = down_only.varm["signatures"]
+    assert list(down_only_sig.columns) == [
+        "mixed",
+        "balanced",
+        "balanced_UP",
+        "balanced_DOWN",
+        "mixed_DOWN",
+        "mixed_UP",
+    ]
+    pd.testing.assert_series_equal(down_only_sig["mixed_UP"], sig["mixed_UP"])
+    pd.testing.assert_series_equal(down_only_sig["mixed_DOWN"], completed_sig["mixed_DOWN"])
 
 
-def test_vision_analysis_load_signatures_filters_split_halves():
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda adata, **kw: VisionAnalysis(adata).load_signatures(**kw),
+        lambda adata, **kw: HarremanAnalysis(adata).vs.load_signatures(**kw),
+    ],
+    ids=["VisionAnalysis", "HarremanAnalysis.vs"],
+)
+def test_load_signatures_filters_split_halves(load):
     adata = _make_adata(n_obs=20, n_vars=12)
-    VisionAnalysis(adata).load_signatures(dicts=_SIGNED_DICTS)  # min_signature_genes=5
+    load(adata, dicts=_SIGNED_DICTS)  # min_signature_genes=5
     assert "mixed_UP" in adata.varm["signatures"]
     assert "mixed_DOWN" not in adata.varm["signatures"]
 
     adata = _make_adata(n_obs=20, n_vars=12)
-    VisionAnalysis(adata).load_signatures(dicts=_SIGNED_DICTS, min_signature_genes=2)
-    assert "mixed_DOWN" in adata.varm["signatures"]
-
-
-def test_harreman_vision_load_signatures_filters_split_halves():
-    adata = _make_adata(n_obs=20, n_vars=12)
-    HarremanAnalysis(adata).vs.load_signatures(dicts=_SIGNED_DICTS)  # min_signature_genes=5
-    assert "mixed_UP" in adata.varm["signatures"]
-    assert "mixed_DOWN" not in adata.varm["signatures"]
-
-    adata = _make_adata(n_obs=20, n_vars=12)
-    HarremanAnalysis(adata).vs.load_signatures(dicts=_SIGNED_DICTS, min_signature_genes=2)
+    load(adata, dicts=_SIGNED_DICTS, min_signature_genes=2)
     assert "mixed_DOWN" in adata.varm["signatures"]
 
 

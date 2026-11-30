@@ -100,45 +100,36 @@ def test_full_pipeline_without_differential_expression_skips_de(adata_with_pca):
     assert "vision_signature_differential" not in adata_with_pca.uns
 
 
-def test_reuses_existing_weights_graph_instead_of_overwriting(adata_with_prebuilt_weights):
-    weights_before = adata_with_prebuilt_weights.obsp["weights"].toarray().copy()
+@pytest.mark.parametrize("with_x_pca", [False, True])
+def test_reuses_existing_weights_graph_instead_of_overwriting(
+    adata_with_prebuilt_weights, with_x_pca
+):
+    """No setup_kwargs -> the pre-existing obsp["weights"] is reused as-is.
 
-    ha = HarremanAnalysis(adata_with_prebuilt_weights)
-    ha.vs.load_signatures(dicts=[SIG_DICT])
-    ha.vs.analyze_vision()  # no setup_kwargs -> must reuse obsp["weights"] as-is
-
-    assert "vision_signature_scores" in adata_with_prebuilt_weights.uns
-    np.testing.assert_allclose(
-        adata_with_prebuilt_weights.obsp["weights"].toarray(),
-        weights_before,
-        err_msg="pre-existing obsp['weights'] graph was overwritten instead of reused",
-    )
-
-
-def test_reuses_existing_weights_even_when_x_pca_also_present(adata_with_prebuilt_weights):
-    """Regression test for the exact Harreman+Vision integration scenario:
+    Regression test for the exact Harreman+Vision integration scenario:
     a dataset commonly has BOTH an obsm["X_pca"] embedding (from unrelated
     preprocessing) AND a pre-existing obsp["weights"] graph (built by
     Harreman). Without tracking which tool actually owns the graph, X_pca's
     mere presence used to take priority and silently rebuild (overwrite)
     Harreman's graph with a differently-parameterized one.
     """
-    adata_with_prebuilt_weights.obsm["X_pca"] = (
-        np.random.default_rng(3)
-        .normal(size=(adata_with_prebuilt_weights.n_obs, 5))
-        .astype(np.float32)
-    )
+    if with_x_pca:
+        adata_with_prebuilt_weights.obsm["X_pca"] = (
+            np.random.default_rng(3)
+            .normal(size=(adata_with_prebuilt_weights.n_obs, 5))
+            .astype(np.float32)
+        )
     weights_before = adata_with_prebuilt_weights.obsp["weights"].toarray().copy()
 
     ha = HarremanAnalysis(adata_with_prebuilt_weights)
     ha.vs.load_signatures(dicts=[SIG_DICT])
-    # no setup_kwargs -> must still reuse obsp["weights"], not rebuild from X_pca
     ha.vs.analyze_vision()
 
+    assert "vision_signature_scores" in adata_with_prebuilt_weights.uns
     np.testing.assert_allclose(
         adata_with_prebuilt_weights.obsp["weights"].toarray(),
         weights_before,
-        err_msg="existing obsp['weights'] was overwritten because X_pca also happened to exist",
+        err_msg="pre-existing obsp['weights'] graph was overwritten instead of reused",
     )
 
 
