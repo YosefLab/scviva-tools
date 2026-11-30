@@ -85,7 +85,8 @@ def compute_knn_graph(
     compute_neighbors_on_key
         Key in `adata.obsm` to compute neighbours on: spatial coordinates (e.g. ``"spatial"``) or a
         latent embedding for non-spatial data (e.g. ``"X_pca"`` or an scVI latent). If `None`,
-        use the neighbours given by ``distances_obsp_key`` (or ``tree``).
+        use the neighbours given by ``distances_obsp_key`` (or ``tree``). One of the three is
+        required; a `ValueError` is raised otherwise.
     distances_obsp_key
         Distances encoding cell-cell similarities directly. Shape is (cells x cells). Input is key
         in `adata.obsp`; a missing key raises ``KeyError``. Used when ``compute_neighbors_on_key``
@@ -109,7 +110,8 @@ def compute_knn_graph(
         statistics centre counts per sample (for spatial sections from different samples or
         conditions). Leave ``None`` (default) for a latent embedding shared across samples,
         where cells of different samples should be able to be neighbours; any
-        ``adata.uns["sample_key"]`` left by a previous call is then removed.
+        ``adata.uns["sample_key"]`` left by a previous call is then removed once the new graph
+        is built (a call that raises leaves it in place).
     tree
         Root tree node. Can be created using ete3.Tree
     use_gpu
@@ -140,9 +142,11 @@ def compute_knn_graph(
     if n_neighbors is None and neighborhood_radius is None:
         raise ValueError("Either 'n_neighbors' or 'neighborhood_radius' needs to be provided.")
 
-    if sample_key is None:
-        # the statistics centre per sample whenever "sample_key" is in uns: drop a stale one
-        adata.uns.pop("sample_key", None)
+    if tree is None and compute_neighbors_on_key is None and distances_obsp_key is None:
+        raise ValueError(
+            "Provide one of 'compute_neighbors_on_key', 'distances_obsp_key' or 'tree' to "
+            "build the graph."
+        )
 
     if tree is not None:
         try:
@@ -204,6 +208,11 @@ def compute_knn_graph(
             weighted_graph,
             neighborhood_factor,
         )
+
+    if sample_key is None:
+        # The statistics centre per sample whenever "sample_key" is in uns: drop a stale one,
+        # only once the new graph is built (a call that raises leaves adata as it was).
+        adata.uns.pop("sample_key", None)
 
     if verbose:
         print("Finished computing the KNN graph in %.3f seconds" % (time.time() - start))

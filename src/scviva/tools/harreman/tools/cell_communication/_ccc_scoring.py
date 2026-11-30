@@ -362,6 +362,7 @@ def compute_cell_communication(
         adata.uns["D"],
         test,
         device,
+        gene_pairs=subset_gene_pairs,
     )
 
     if verbose:
@@ -1318,9 +1319,15 @@ def get_cell_communication_results(
     D: np.ndarray | torch.Tensor,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None,
     device: torch.device | str,
+    gene_pairs: list | None = None,
 ) -> None:
-    """Assemble cell-type-agnostic communication result dataframes."""
-    gene_pairs = adata.uns["gene_pairs"]
+    """Assemble cell-type-agnostic communication result dataframes.
+
+    ``gene_pairs`` are the tested gene pairs, in the order of the stored scores
+    (``subset_gene_pairs`` of :func:`compute_cell_communication`); default ``uns["gene_pairs"]``.
+    """
+    if gene_pairs is None:
+        gene_pairs = adata.uns["gene_pairs"]
     gene_pairs_ind = adata.uns["gene_pairs_ind"]
     gene_pair_dict = adata.uns["gene_pair_dict"]
 

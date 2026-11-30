@@ -288,10 +288,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edited in place (reordered values, moved rows). The cache now hashes the full content and returns
   a read-only matrix.
 - `compute_knn_graph(sample_key=None)` and `HarremanAnalysis.setup(sample_key=None)` remove a
-  `sample_key` left by an earlier call, which made every statistic center per sample.
+  `sample_key` left by an earlier call, which made every statistic center per sample. It is
+  removed only once the new graph is built, so a call that raises keeps it with the graph it
+  belongs to.
 - `compute_knn_graph` no longer recomputes `obsp["weights"]` from an `obsp["distances"]` it did
   not build (e.g. from `sc.pp.neighbors`, overwriting the weights of a `tree`); a
-  `distances_obsp_key` missing from `obsp` raises a `KeyError`.
+  `distances_obsp_key` missing from `obsp` raises a `KeyError`, and a call without
+  `compute_neighbors_on_key`, `distances_obsp_key` or `tree` raises a `ValueError`.
+- `compute_cell_communication(subset_gene_pairs=...)` failed with `ValueError: Length of values
+  ... does not match length of index` for any proper subset: the result tables were built from
+  all of `uns["gene_pairs"]`. They now list the tested gene pairs (`get_cell_communication_results`
+  takes them as `gene_pairs`).
 - Exact kNN (scikit-learn, cuML) gave `n_neighbors + 1` neighbors to cells with more than
   `n_neighbors` others at the same coordinates (e.g. deconvolved cells at a spot centroid); every
   cell now has exactly `n_neighbors`, as with pynndescent.

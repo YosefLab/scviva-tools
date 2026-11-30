@@ -93,8 +93,32 @@ def test_weights_not_recomputed_from_stale_distances():
     a.obsp["distances"] = sp.random(60, 60, density=0.5, format="csr", random_state=0)
     sentinel = sp.identity(60, format="csr")
     a.obsp["weights"] = sentinel
-    knn.compute_knn_graph(a, n_neighbors=5, use_gpu=False)  # builds no graph
+    # no input to build a graph from: raises, rather than reusing obsp["distances"]
+    with pytest.raises(ValueError, match="compute_neighbors_on_key"):
+        knn.compute_knn_graph(a, n_neighbors=5, use_gpu=False)
     assert a.obsp["weights"] is sentinel
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"distances_obsp_key": "not_there"},
+        {"compute_neighbors_on_key": "spatial", "algorithm": "annoy"},
+        {},
+    ],
+    ids=["missing_distances", "bad_algorithm", "no_input"],
+)
+def test_failed_call_keeps_sample_key(kwargs):
+    # the per-sample graph stays, so its sample key must stay with it
+    a = _adata()
+    knn.compute_knn_graph(
+        a, compute_neighbors_on_key="spatial", n_neighbors=5, sample_key="sample", use_gpu=False
+    )
+    weights = a.obsp["weights"]
+    with pytest.raises((KeyError, ValueError)):
+        knn.compute_knn_graph(a, n_neighbors=5, use_gpu=False, **kwargs)
+    assert a.uns["sample_key"] == "sample"
+    assert a.obsp["weights"] is weights
 
 
 def test_missing_distances_obsp_key_raises():
