@@ -1,26 +1,35 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 import numpy as np
 import pandas as pd
-import pooch
+import scipy.sparse as sp
 import torch
 from anndata import AnnData
 from numba import njit
 from scipy.stats import norm
+from scvi.utils import dependencies
 from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
 from scviva.tools.harreman._data import harreman_data_hash, harreman_data_url
-from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata
+from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
 from scviva.tools.harreman.tools.knn import make_weights_non_redundant
-from scviva.utils import resolve_device
+from scviva.utils import resolve_device, stats_dtype
 
 from . import models
 
 METABOLIC_GENES_DIR = "metabolic_genes"
 
+# CPU gene blocks are sized so each (genes x cells) dense block holds ~this many values
+_BLOCK_ELEMS = 2**22
+# GPU blocks run sequentially and are not block-parallel, so a bigger size is desirable
+# TODO: Depend on GPU memory for this number?
+_GPU_BLOCK_ELEMS = 2**27
 
+
+@dependencies("pooch")
 def load_metabolic_genes(
     species: Literal["mouse"] | Literal["human"] | None = None,
 ):
@@ -36,6 +45,8 @@ def load_metabolic_genes(
     -------
     List of metabolic genes.
     """
+    import pooch
+
     fname = f"{species}_metabolic_genes.csv"
     metabolic_genes_path = pooch.retrieve(
         url=harreman_data_url(METABOLIC_GENES_DIR, fname),
@@ -145,7 +156,10 @@ def compute_local_autocorrelation(
         genes = pd.Index(genes)
 
     # Load counts
-    counts = counts_from_anndata(adata[:, genes], layer_key, dense=True)
+    counts = counts_from_anndata_for_genes(adata, genes, layer_key)
+
+    def _all_zero(m):
+        return np.asarray((m != 0).sum(axis=1)).ravel() == 0
 
     # Gene filtering
     if sample_specific:
@@ -154,50 +168,65 @@ def compute_local_autocorrelation(
         mask = np.zeros(counts.shape[0], dtype=bool)
         for sample in np.unique(sample_arr):
             sample_idx = np.where(sample_arr == sample)[0]
-            mask |= np.all(counts[:, sample_idx] == 0, axis=1)
+            mask |= _all_zero(counts[:, sample_idx])
     else:
-        mask = np.all(counts == 0, axis=1)
+        mask = _all_zero(counts)
 
     counts = counts[~mask]
     genes = genes[~mask]
 
     # UMI counts
     num_umi = (
-        counts.sum(axis=0)
+        np.asarray(counts.sum(axis=0)).ravel()
         if umi_counts_obs_key is None
         else np.asarray(adata.obs[umi_counts_obs_key])
     )
     adata.uns["umi_counts"] = num_umi
 
-    # Convert to tensors
-    num_umi = torch.tensor(adata.uns["umi_counts"], dtype=torch.float64, device=device)
-    counts = torch.tensor(counts, dtype=torch.float64, device=device)
-
-    # Center values
-    counts = standardize_counts(adata, counts, model, num_umi, sample_specific)
+    dtype = stats_dtype(device)
+    num_umi = torch.tensor(adata.uns["umi_counts"], dtype=dtype, device=device)
 
     adata.var["local_autocorrelation"] = False
     adata.var.loc[genes, "local_autocorrelation"] = True
 
     # Compute weights
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
-    Wtot2 = torch.tensor((weights.data**2).sum(), device=device)
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=torch.float64, device=device),
-        torch.Size(weights.shape),
+    weights = make_weights_non_redundant(adata.obsp["weights"]).tocsr()
+    Wtot2 = torch.tensor((weights.data**2).sum(), dtype=dtype, device=device)
+    D = torch.tensor(
+        np.asarray(weights.sum(axis=1)).ravel() + np.asarray(weights.sum(axis=0)).ravel(),
+        dtype=dtype,
         device=device,
     )
+    weights = _to_torch_csr(weights, dtype, device)
 
-    # Compute node degree
-    row_degrees = torch.sparse.sum(weights, dim=1).to_dense()
-    col_degrees = torch.sparse.sum(weights, dim=0).to_dense()
-    D = row_degrees + col_degrees
+    def _block_auto_correlation(start):
+        x = counts[start : start + block]
+        x = torch.tensor(x.toarray() if sp.issparse(x) else x, dtype=dtype, device=device)
+        x = standardize_counts(adata, x, model, num_umi, sample_specific)
+        WXt = _spmm(weights, x.T)
+        G = (x.T * WXt).sum(dim=0)
+        G_max = 0.5 * torch.sum((x**2) * D[None, :], dim=1)
+        return (x if permutation_test else None), G, G_max
 
-    # Autocorrelation
-    WXt = torch.sparse.mm(weights, counts.T)
-    G = (counts.T * WXt).sum(dim=0)
-    G_max = 0.5 * torch.sum((counts**2) * D[None, :], dim=1)
+    n_genes, n_cells = counts.shape
+    elems = _BLOCK_ELEMS if device.type == "cpu" else _GPU_BLOCK_ELEMS
+    starts = range(0, n_genes, max(1, elems // n_cells))
+    block = starts.step
+    if device.type == "cpu":
+        # One block per thread
+        n_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            with ThreadPoolExecutor(n_threads) as pool:
+                out = list(pool.map(_block_auto_correlation, starts))
+        finally:
+            torch.set_num_threads(n_threads)
+    else:
+        out = [_block_auto_correlation(s) for s in starts]
+
+    counts = torch.cat([o[0] for o in out]) if permutation_test else None
+    G = torch.cat([o[1] for o in out])
+    G_max = torch.cat([o[2] for o in out])
 
     # Results
     results = compute_gene_autocorrelation_results(
@@ -282,7 +311,7 @@ def compute_gene_autocorrelation_results(
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
             X_perm = counts[:, idx]  # (genes x cells)
-            WXt_perm = torch.sparse.mm(weights, X_perm.T)  # (cells x genes)
+            WXt_perm = _spmm(weights, X_perm.T)  # (cells x genes)
             G_perm = (X_perm.T * WXt_perm).sum(dim=0)  # (genes,)
             perm_array[:, i] = G_perm.half()
 
@@ -292,7 +321,7 @@ def compute_gene_autocorrelation_results(
                 stats_perm = compute_autocor_Z_scores_torch(G_perm, G_perm_max, Wtot2)
                 ac_zs_perm_array[:, i] = stats_perm["Z"].half()
                 ac_pvals_perm_array[:, i] = torch.tensor(
-                    norm.sf(stats_perm["Z"].cpu().numpy()), device=device
+                    norm.sf(stats_perm["Z"].cpu().numpy()), dtype=torch.float32, device=device
                 ).half()
 
         # Compute empirical permutation p-values
@@ -307,6 +336,39 @@ def compute_gene_autocorrelation_results(
             return results, ac_zs_perm_array.cpu().numpy(), ac_pvals_perm_array.cpu().numpy()
 
     return results
+
+
+# torch's CPU CSR x dense kernel (MKL) indexes the dense output with 32-bit integers: once the
+# output has more than 2**31 - 1 elements it returns zeros for the rows past that point
+# (contiguous operand) or crashes with SIGSEGV (transposed operand, e.g. ``counts.T``), e.g.
+# 952k cells x 2,256+ genes. Such products are split over output columns, on CPU only: CUDA is
+# not affected, so GPU products always run as a single call.
+_SPMM_MAX_OUTPUT_ELEMS = 2**31 - 1
+# Output elements per piece when a product is split. Only one piece is alive at a time on top of
+# the output, so this bounds the extra memory (2**28 float64 values = 2 GiB).
+_SPMM_PIECE_ELEMS = 2**28
+
+
+def _spmm(weights, dense):
+    """``torch.sparse.mm(weights, dense)``, split over output columns if too large for CPU."""
+    n_rows, n_cols = weights.shape[0], dense.shape[1]
+    if dense.device.type != "cpu" or n_rows * n_cols <= _SPMM_MAX_OUTPUT_ELEMS:
+        return torch.sparse.mm(weights, dense)
+    step = max(1, _SPMM_PIECE_ELEMS // max(n_rows, 1))
+    out = torch.empty((n_rows, n_cols), dtype=dense.dtype, device=dense.device)
+    for a in range(0, n_cols, step):
+        out[:, a : a + step] = torch.sparse.mm(weights, dense[:, a : a + step])
+    return out
+
+
+def _to_torch_csr(W, dtype, device):
+    return torch.sparse_csr_tensor(
+        torch.tensor(W.indptr, dtype=torch.long, device=device),
+        torch.tensor(W.indices, dtype=torch.long, device=device),
+        torch.tensor(W.data, dtype=dtype, device=device),
+        size=W.shape,
+        device=device,
+    )
 
 
 @njit
@@ -341,7 +403,7 @@ def center_counts_torch(counts, num_umi, model):
     """
     # Binarize if using Bernoulli
     if model == "bernoulli":
-        counts = (counts > 0).double()
+        counts = (counts > 0).to(stats_dtype(counts.device))
         mu, var, _ = models.bernoulli_model_torch(counts, num_umi)
     elif model == "danb":
         mu, var, _ = models.danb_model_torch(counts, num_umi)
