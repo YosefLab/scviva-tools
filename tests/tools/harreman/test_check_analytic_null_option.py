@@ -100,3 +100,25 @@ def test_both_runs_and_stores_the_analytic_null():
     adata = _adata()
     _ct(adata, "both")
     assert "analytic_null" in adata.uns["ct_ccc_results"]["np"]
+
+
+def test_interacting_cell_scores_analytic_null_runs():
+    # The interacting-cell scores are per cell (cells x pairs); the analytic null must use the
+    # per-cell Z function. It used the gene-pair one and failed with an IndexError.
+    adata = _adata()
+    _agnostic(adata, "both")
+    harreman.tl.select_significant_interactions(adata, test="parametric", threshold=1.0)
+    harreman.tl.compute_interacting_cell_scores(
+        adata,
+        test="both",
+        compute_significance="both",
+        M=4,
+        seed=0,
+        check_analytic_null=True,
+        device=torch.device("cpu"),
+    )
+    null = adata.uns["interacting_cell_results"]["np"]["analytic_null"]
+    n_pairs = len(adata.uns["gene_pairs_sig"])
+    assert null["gp_zs_perm"].shape == (adata.n_obs, n_pairs, 4)
+    assert np.isfinite(null["gp_zs_perm"]).all()
+    assert ((null["gp_pvals_perm"] >= 0) & (null["gp_pvals_perm"] <= 1)).all()

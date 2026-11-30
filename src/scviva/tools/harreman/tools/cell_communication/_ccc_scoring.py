@@ -1111,7 +1111,8 @@ def compute_interacting_cell_scores(
                 perm_cs_m_b[:, :, i] = cs_m_b
 
                 if check_analytic_null:
-                    Z_gp_perm, Z_m_perm = compute_p_results(
+                    # per-cell scores and second moments: the interacting-cell variant
+                    Z_gp_perm, Z_m_perm = compute_p_int_cell_results_no_ct(
                         (cs_a, cs_b),
                         (cs_m_a, cs_m_b),
                         gene_pairs_sig_ind,
