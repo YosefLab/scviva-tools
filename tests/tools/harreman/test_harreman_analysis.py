@@ -217,6 +217,16 @@ def test_setup_with_cell_type_key(adata_spatial, monkeypatch):
     assert adata_spatial.uns["harreman"].get("cell_type_key") == "cell_type"
 
 
+def test_setup_spot_diameter_is_deprecated(adata_spatial, monkeypatch):
+    import scviva.tools.harreman._analysis as _mod
+
+    monkeypatch.setattr(_mod, "_extract_interaction_db", _make_mock_extract_db(adata_spatial))
+    ha = HarremanAnalysis(adata_spatial)
+    with pytest.warns(FutureWarning, match="spot_diameter"):
+        ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5, spot_diameter=55)
+    assert "spot_diameter" not in adata_spatial.uns
+
+
 def test_setup_second_call_overwrites_params(adata_spatial, monkeypatch):
     import scviva.tools.harreman._analysis as _mod
 
@@ -406,6 +416,19 @@ def test_ics_cell_type_mode_calls_ct_function(adata_spatial, monkeypatch):
         mock_ct.return_value = None
         ha.compute_interacting_cell_scores(mode="cell_type")
     mock_ct.assert_called_once()
+
+
+def test_ics_permutation_args(adata_spatial, monkeypatch):
+    # standard mode: defaults 1000 / 42 reach the function; cell-type mode has no permutations,
+    # so passing them warns instead of being silently dropped.
+    ha = _ha_after_ccc(adata_spatial, monkeypatch)
+    with patch("scviva.tools.harreman._analysis._compute_interacting_cell_scores") as mock_ics:
+        ha.compute_interacting_cell_scores(mode="standard")
+    assert mock_ics.call_args.kwargs["M"] == 1000
+    assert mock_ics.call_args.kwargs["seed"] == 42
+    with patch("scviva.tools.harreman._analysis._compute_ct_interacting_cell_scores"):
+        with pytest.warns(UserWarning, match="no permutation step"):
+            ha.compute_interacting_cell_scores(mode="cell_type", n_permutations=100)
 
 
 def test_select_significant_marks_step(adata_spatial, monkeypatch):

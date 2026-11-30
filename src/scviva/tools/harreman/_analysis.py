@@ -250,7 +250,7 @@ class HarremanAnalysis:
         neighborhood_radius: float | None = None,
         cell_type_key: str | None = None,
         sample_key: str | None = None,
-        spot_diameter: int = 10,
+        spot_diameter: int | None = None,
         extracellular_only: bool = True,
         use_gpu: bool | None = None,
     ) -> None:
@@ -273,13 +273,24 @@ class HarremanAnalysis:
         sample_key
             Key in ``adata.obs`` for sample/batch.
         spot_diameter
-            Spot diameter of the spatial technology.
+            Deprecated and ignored: ``HarremanAnalysis`` does not build a deconvolved
+            (intra-spot) graph, the only place a spot diameter is used. For deconvolved data
+            use ``scviva.tools.harreman.preprocessing.setup_deconv_adata``.
         extracellular_only
             Restrict HarremanDB to extracellular metabolites only.
         use_gpu
             ``None`` (default) tries GPU via rapids_singlecell/cuML and falls back to CPU.
             ``False`` forces CPU. ``True`` raises if GPU is unavailable.
         """
+        if spot_diameter is not None:
+            import warnings
+
+            warnings.warn(
+                "HarremanAnalysis.setup(spot_diameter=...) has no effect and will be removed; "
+                "a spot diameter is only used by setup_deconv_adata.",
+                FutureWarning,
+                stacklevel=2,
+            )
         _extract_interaction_db(
             self._adata,
             species=species,
@@ -308,7 +319,6 @@ class HarremanAnalysis:
             harreman_ns["cell_type_key"] = cell_type_key
         if sample_key is not None:
             harreman_ns["sample_key"] = sample_key
-        harreman_ns["spot_diameter"] = spot_diameter
 
         harreman_ns[HARREMAN_PARAMS_KEY].update(
             {
@@ -319,7 +329,6 @@ class HarremanAnalysis:
                 "compute_neighbors_on_key": compute_neighbors_on_key,
                 "cell_type_key": cell_type_key,
                 "sample_key": sample_key,
-                "spot_diameter": spot_diameter,
             }
         )
         self._completed_steps.add(STEP_SETUP)
@@ -589,8 +598,8 @@ class HarremanAnalysis:
         mode: Literal["standard", "cell_type"] = "standard",
         test: Literal["parametric", "non-parametric", "both"] = "both",
         restrict_significance: Literal["gene pairs", "metabolites", "both"] = "both",
-        n_permutations: int = 1000,
-        seed: int = 42,
+        n_permutations: int | None = None,
+        seed: int | None = None,
         device: str | None = None,
         verbose: bool = False,
     ) -> None:
@@ -607,9 +616,10 @@ class HarremanAnalysis:
         restrict_significance
             Which significant interactions to use from CCC results.
         n_permutations
-            Permutations for non-parametric test.
+            Permutations for the non-parametric test (``mode="standard"`` only; default 1000).
+            The cell-type-aware scores have no permutation step, so it is ignored there.
         seed
-            Random seed.
+            Random seed for the permutations (``mode="standard"`` only; default 42).
         device
             PyTorch device string.
         verbose
@@ -633,6 +643,15 @@ class HarremanAnalysis:
             )
 
         if mode == "cell_type":
+            if n_permutations is not None or seed is not None:
+                import warnings
+
+                warnings.warn(
+                    "compute_interacting_cell_scores(mode='cell_type') has no permutation "
+                    "step; n_permutations and seed are ignored.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             _compute_ct_interacting_cell_scores(
                 adata=self._adata,
                 test=test,
@@ -645,8 +664,8 @@ class HarremanAnalysis:
                 adata=self._adata,
                 test=test,
                 restrict_significance=restrict_significance,
-                M=n_permutations,
-                seed=seed,
+                M=1000 if n_permutations is None else n_permutations,
+                seed=42 if seed is None else seed,
                 device=device,
                 verbose=verbose,
             )
