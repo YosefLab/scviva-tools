@@ -95,6 +95,13 @@ def full():
     return _run(_adata({ct: list(GENE_PAIRS) for ct in CT_PAIRS}))
 
 
+def _assert_same_stats(tested, reference, cols):
+    for col in cols:
+        np.testing.assert_allclose(
+            tested[col].to_numpy(), reference[col].to_numpy(), rtol=1e-12, atol=1e-14, err_msg=col
+        )
+
+
 def test_unequal_gene_pairs_per_ct_pair(full):
     per_ct_pair = {ct: list(GENE_PAIRS) for ct in CT_PAIRS}
     per_ct_pair[("A", "B")] = [GENE_PAIRS[0]]  # (A, B) tests only L1-R1
@@ -103,11 +110,11 @@ def test_unequal_gene_pairs_per_ct_pair(full):
     assert len(gp) == sum(len(v) for v in per_ct_pair.values())
     tested = _labelled(gp)
     reference = _labelled(full[0]).loc[tested.index]
-    # per-entry statistics do not depend on which other pairs are tested
-    for col in ["C_p", "Z", "Z_pval", "C_norm_p", "C_np", "pval_np", "C_norm_np"]:
-        np.testing.assert_array_equal(
-            tested[col].to_numpy(), reference[col].to_numpy(), err_msg=col
-        )
+    # per-entry statistics do not depend on which other pairs are tested (to round-off: the
+    # tensors have different shapes, so BLAS may sum in a different order); permutation
+    # p-values are exceedance counts and must match exactly
+    _assert_same_stats(tested, reference, ["C_p", "Z", "Z_pval", "C_norm_p", "C_np", "C_norm_np"])
+    np.testing.assert_array_equal(tested["pval_np"].to_numpy(), reference["pval_np"].to_numpy())
     # FDR is over the tested entries only
     np.testing.assert_allclose(gp["Z_FDR"], multipletests(gp["Z_pval"], method="fdr_bh")[1])
     np.testing.assert_allclose(gp["FDR_np"], multipletests(gp["pval_np"], method="fdr_bh")[1])
@@ -125,10 +132,8 @@ def test_subset_gene_pairs_in_another_order_keeps_labels(full):
     )
     tested = _labelled(gp)
     reference = _labelled(full[0]).loc[tested.index]
-    for col in ["C_p", "Z", "C_norm_p", "pval_np"]:
-        np.testing.assert_array_equal(
-            tested[col].to_numpy(), reference[col].to_numpy(), err_msg=col
-        )
+    _assert_same_stats(tested, reference, ["C_p", "Z", "C_norm_p"])
+    np.testing.assert_array_equal(tested["pval_np"].to_numpy(), reference["pval_np"].to_numpy())
 
 
 def test_all_pairs_tested_unchanged(full):

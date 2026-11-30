@@ -21,25 +21,42 @@ def _ha(adata: AnnData) -> HarremanAnalysis:
 def adata_spatial():
     n_obs = 50
     n_vars = 20
-    np.random.seed(42)
-    X = np.random.poisson(1.0, size=(n_obs, n_vars)).astype(float)
+    rng = np.random.default_rng(42)
+    X = rng.poisson(1.0, size=(n_obs, n_vars)).astype(float)
     obs = pd.DataFrame(
-        {"sample": pd.Categorical(np.random.choice(["s1", "s2"], size=n_obs))},
+        {"sample": pd.Categorical(rng.choice(["s1", "s2"], size=n_obs))},
         index=[f"cell{i}" for i in range(n_obs)],
     )
     var = pd.DataFrame(index=[f"gene{i}" for i in range(n_vars)])
-    obsm = {"spatial": np.random.rand(n_obs, 2) * 100}
+    obsm = {"spatial": rng.random((n_obs, 2)) * 100}
     return AnnData(X=X, obs=obs, var=var, obsm=obsm)
 
 
 @pytest.fixture
-def adata_with_modules(adata_spatial):
-    """AnnData with KNN graph, autocorrelation and local correlation computed."""
-    _ha(adata_spatial).tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=5)
-    _ha(adata_spatial).hs.compute_local_autocorrelation(model="danb")
-    genes = adata_spatial.var_names[:10].tolist()
-    _ha(adata_spatial).hs.compute_local_correlation(genes=genes)
-    return adata_spatial
+def adata_blob_modules():
+    """Three spatial programs (two overlapping) of five genes each, plus five iid genes, with
+    graph, autocorrelation, pairwise correlation and modules computed (min_gene_threshold=3)."""
+    rng = np.random.default_rng(0)
+    n_obs = 300
+    xy = rng.random((n_obs, 2)) * 100
+
+    def blob(cx, cy, width):
+        return np.exp(-((xy[:, 0] - cx) ** 2 + (xy[:, 1] - cy) ** 2) / width)
+
+    programs = [blob(25, 25, 400), blob(75, 75, 400), blob(25, 30, 500)]
+    rates = [0.2 + 5 * programs[g // 5] for g in range(15)] + [np.ones(n_obs)] * 5
+    adata = AnnData(
+        X=rng.poisson(np.column_stack(rates)).astype(float),
+        obs=pd.DataFrame(index=[f"cell{i}" for i in range(n_obs)]),
+        var=pd.DataFrame(index=[f"gene{i}" for i in range(20)]),
+        obsm={"spatial": xy},
+    )
+    ha = _ha(adata)
+    ha.tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=10)
+    ha.hs.compute_local_autocorrelation(model="danb")
+    ha.hs.compute_local_correlation(genes=adata.var_names.tolist())
+    ha.hs.create_modules(min_gene_threshold=3)
+    return adata
 
 
 @pytest.fixture
@@ -93,7 +110,9 @@ def test_compute_knn_graph_from_distances(adata_spatial):
     adata2 = adata_spatial.copy()
     del adata2.obsp["weights"]
     _ha(adata2).tl.compute_knn_graph(distances_obsp_key="distances", n_neighbors=5)
-    assert "weights" in adata2.obsp
+    np.testing.assert_allclose(
+        adata2.obsp["weights"].toarray(), adata_spatial.obsp["weights"].toarray()
+    )
 
 
 def test_compute_knn_graph_missing_key(adata_spatial):
@@ -199,23 +218,13 @@ def test_compute_local_autocorrelation_sorted_by_z(adata_with_graph):
 def test_compute_local_correlation(adata_with_autocorrelation):
     genes = adata_with_autocorrelation.var_names[:5].tolist()
     _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
-    assert "lc_zs" in adata_with_autocorrelation.uns
-
-
-def test_compute_local_correlation_result_keys(adata_with_autocorrelation):
-    genes = adata_with_autocorrelation.var_names[:5].tolist()
-    _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
     for key in ["lcs", "lc_zs", "lc_z_pvals", "lc_z_FDR"]:
         assert key in adata_with_autocorrelation.uns
-
-
-def test_compute_local_correlation_result_shape(adata_with_autocorrelation):
-    genes = adata_with_autocorrelation.var_names[:5].tolist()
-    _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
     lc_zs = adata_with_autocorrelation.uns["lc_zs"]
     assert lc_zs.shape == (5, 5)
     assert list(lc_zs.index) == genes
     assert list(lc_zs.columns) == genes
+    np.testing.assert_allclose(lc_zs.to_numpy(), lc_zs.to_numpy().T)
 
 
 def test_compute_local_correlation_permutation_test(adata_with_autocorrelation):
@@ -238,28 +247,37 @@ def test_create_modules(adata_with_autocorrelation):
         assert key in adata_with_autocorrelation.uns
 
 
-def test_calculate_module_scores(adata_with_autocorrelation):
-    genes = adata_with_autocorrelation.var_names.tolist()
-    _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
-    _ha(adata_with_autocorrelation).hs.create_modules(min_gene_threshold=2)
-    modules = adata_with_autocorrelation.uns["gene_modules_dict"]
-    if not any(k != "-1" for k in modules):
-        pytest.skip("No modules found in random data")
-    _ha(adata_with_autocorrelation).hs.calculate_module_scores()
-    assert "module_scores" in adata_with_autocorrelation.obsm
-    assert "gene_loadings" in adata_with_autocorrelation.varm
+def test_calculate_module_scores(adata_blob_modules):
+    adata = adata_blob_modules
+    module_ids = sorted(m for m in adata.uns["modules"].unique() if m != -1)
+    assert len(module_ids) >= 2
+    _ha(adata).hs.calculate_module_scores()
+    scores = adata.obsm["module_scores"]
+    assert list(scores.columns) == [f"Module {m}" for m in module_ids]
+    assert scores.shape == (adata.n_obs, len(module_ids))
+    assert np.isfinite(scores.to_numpy()).all()
+    assert "gene_loadings" in adata.varm
+    # a module of planted-program genes (gene0-gene14) scores high where its genes are high
+    program_genes = {f"gene{g}" for g in range(15)}
+    checked = 0
+    for m in module_ids:
+        genes = adata.uns["modules"].index[adata.uns["modules"] == m]
+        if not set(genes) <= program_genes:
+            continue
+        expr = np.asarray(adata[:, genes].X.sum(axis=1)).ravel()
+        assert np.corrcoef(scores[f"Module {m}"], expr)[0, 1] > 0.5
+        checked += 1
+    assert checked >= 2
 
 
-def test_compute_top_scoring_modules(adata_with_autocorrelation):
-    genes = adata_with_autocorrelation.var_names.tolist()
-    _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
-    _ha(adata_with_autocorrelation).hs.create_modules(min_gene_threshold=2)
-    modules = adata_with_autocorrelation.uns["gene_modules_dict"]
-    if not any(k != "-1" for k in modules):
-        pytest.skip("No modules found in random data")
-    _ha(adata_with_autocorrelation).hs.calculate_module_scores()
-    top = _ha(adata_with_autocorrelation).hs.compute_top_scoring_modules()
-    assert len(top) == adata_with_autocorrelation.n_obs
+def test_compute_top_scoring_modules(adata_blob_modules):
+    adata = adata_blob_modules
+    _ha(adata).hs.calculate_module_scores()
+    top = _ha(adata).hs.compute_top_scoring_modules()
+    assert len(top) == adata.n_obs
+    labels = set(pd.Series(top).dropna().astype(str))
+    assert labels  # some cells are assigned
+    assert labels <= set(adata.obsm["module_scores"].columns) | {"nan", "None", "-1"}
 
 
 def _adata_with_module_scores(scores: np.ndarray, module_ids: list[int]) -> AnnData:
@@ -339,28 +357,10 @@ def test_group_modules_by_correlation_edge_cases():
         group_modules_by_correlation(AnnData(X=np.zeros((2, 2))))
 
 
-def test_group_modules_by_correlation_feeds_super_module_scores():
+def test_group_modules_by_correlation_feeds_super_module_scores(adata_blob_modules):
     """End to end: two overlapping spatial programs give correlated modules that are grouped."""
-    rng = np.random.default_rng(0)
-    n_obs = 300
-    xy = rng.random((n_obs, 2)) * 100
-
-    def blob(cx, cy, width):
-        return np.exp(-((xy[:, 0] - cx) ** 2 + (xy[:, 1] - cy) ** 2) / width)
-
-    programs = [blob(25, 25, 400), blob(75, 75, 400), blob(25, 30, 500)]
-    rates = [0.2 + 5 * programs[g // 5] for g in range(15)] + [np.ones(n_obs)] * 5
-    adata = AnnData(
-        X=rng.poisson(np.column_stack(rates)).astype(float),
-        obs=pd.DataFrame(index=[f"cell{i}" for i in range(n_obs)]),
-        var=pd.DataFrame(index=[f"gene{i}" for i in range(20)]),
-        obsm={"spatial": xy},
-    )
+    adata = adata_blob_modules
     ha = _ha(adata)
-    ha.tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=10)
-    ha.hs.compute_local_autocorrelation(model="danb")
-    ha.hs.compute_local_correlation(genes=adata.var_names.tolist())
-    ha.hs.create_modules(min_gene_threshold=3)
     ha.hs.calculate_module_scores()
 
     super_module_dict = ha.hs.group_modules_by_correlation()
@@ -378,6 +378,31 @@ def test_group_modules_by_correlation_feeds_super_module_scores():
     pd.testing.assert_series_equal(
         adata.uns["super_modules"][assigned], expected, check_dtype=False, check_names=False
     )
+
+
+@pytest.mark.parametrize("use_super", [False, True])
+def test_module_plots_render(adata_blob_modules, use_super):
+    import matplotlib
+
+    matplotlib.use("agg")
+    import matplotlib.pyplot as plt
+
+    ha = _ha(adata_blob_modules)
+    ha.hs.calculate_module_scores()
+    sm = ha.hs.group_modules_by_correlation()
+    ha.hs.calculate_super_module_scores(super_module_dict=sm)
+    kw = {"use_super_modules": True} if use_super else {}
+    for plot in (
+        lambda: ha.pl.local_correlation_plot(show=False, **kw),
+        lambda: ha.pl.average_local_correlation_plot(show=False, super_module_dict=sm),
+        lambda: ha.pl.module_score_correlation_plot(show=False, **kw),
+    ):
+        plt.close("all")
+        plot()
+        texts = [t for ax in plt.gcf().axes for t in ax.texts]
+        assert texts, "module labels missing"
+        assert all(np.isfinite(t.get_position()).all() for t in texts)
+    plt.close("all")
 
 
 # ── Interaction/module correlation ─────────────────────────────────────────────

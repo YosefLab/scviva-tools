@@ -932,13 +932,6 @@ def test_accessor_resolve_accepts_override(adata_spatial):
     assert ha.pl._resolve(other) is other
 
 
-def test_tl_compute_knn_graph_via_accessor(adata_spatial):
-    """ha.tl.compute_knn_graph runs and writes to obsp['distances']."""
-    ha = HarremanAnalysis(adata_spatial)
-    ha.tl.compute_knn_graph(compute_neighbors_on_key="spatial", n_neighbors=5)
-    assert "distances" in ha.adata.obsp
-
-
 # ── GPU / rapids_singlecell integration tests ─────────────────────────────────
 
 
