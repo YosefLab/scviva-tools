@@ -7,15 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Harreman: `hotspot.group_modules_by_correlation` (`HarremanAnalysis.hs.group_modules_by_correlation`)
-  groups Hotspot modules into super-modules from the correlation of their module scores. Like
-  `create_modules` one level up, it clusters the modules hierarchically on `1 - r` (average
-  linkage by default; `"single"` and `"complete"` are available) and cuts the tree at
-  `threshold` (default 0.5). It returns a `{super-module: [modules]}` dictionary that can be
-  passed to `calculate_super_module_scores`, replacing a hand-written one.
-
 ## [0.1.9]
 
 ### Added
@@ -36,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built by exact brute force instead of a ball tree, which is much faster there (177k cells,
   50 PCs: 5 s instead of 71 min) and gives the same neighbors except where candidates are
   (near-)equidistant.
+- Harreman: `hotspot.group_modules_by_correlation` (`HarremanAnalysis.hs.group_modules_by_correlation`)
+  groups Hotspot modules into super-modules from the correlation of their module scores. Like
+  `create_modules` one level up, it clusters the modules hierarchically on `1 - r` (average
+  linkage by default; `"single"` and `"complete"` are available) and cuts the tree at
+  `threshold` (default 0.5). It returns a `{super-module: [modules]}` dictionary that can be
+  passed to `calculate_super_module_scores`, replacing a hand-written one.
 
 ### Changed
 
@@ -75,6 +72,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all cells. Results agree to round-off (Z within 2e-11), with identical significance calls and
   permutation p-values. On 500,000 cells and 20 cell types: 4.7 h and 250 GB → 19 min and 56 GB
   on CPU; on GPU, out of memory on a 94 GB H100 → 41 s.
+- Harreman: {func}`scviva.tl.harreman.tl.compute_cell_communication`,
+  {func}`scviva.tl.harreman.tl.compute_ct_cell_communication`, `HarremanAnalysis.filter_genes`
+  and `HarremanAnalysis.compute_cell_communication` accept `umi_counts_obs_key`, as
+  `compute_local_autocorrelation` already did, to use the full per-cell library size (e.g.
+  `"total_counts"`) in the `danb`, `normal` and `bernoulli` models. The default is unchanged:
+  the library size is the per-cell sum over the analysed genes, i.e. the gene-pair genes in
+  cell-cell communication and the selected genes in Hotspot when `genes`, `use_metabolic_genes`
+  or `database_varm_key` is set (as in `apply_gene_filtering(autocorrelation_filt=True)`).
+  Because that sum covers only those genes, a `UserWarning` now points to `umi_counts_obs_key`
+  whenever it enters a model: Hotspot on a restricted gene set, the parametric CCC test, and the
+  centered permutation test (`center_counts_for_np_test=True`). Results are unchanged unless the
+  key is passed.
 
 ### Fixed
 

@@ -16,6 +16,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
 )
 from scviva.utils import resolve_device, stats_dtype
 
+from ._ccc_scoring import library_size_tensor, set_ccc_umi_counts_obs_key
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
     FIX_GP_PARAMETRIC_MESSAGE,
@@ -55,6 +56,7 @@ def compute_ct_cell_communication(
     check_analytic_null: bool | None = False,
     device: torch.device | str = "auto",
     verbose: bool | None = False,
+    umi_counts_obs_key: str | None = None,
 ) -> None:
     """Compute cell type-aware cell-cell communication scores.
 
@@ -112,6 +114,13 @@ def compute_ct_cell_communication(
         PyTorch device to run computations on. Defaults to CUDA if available.
     verbose : bool, optional (default: False)
         Whether to print progress and status messages.
+    umi_counts_obs_key : str, optional
+        Key in `adata.obs` with the per-cell library size used by the `danb`, `normal` and
+        `bernoulli` models (e.g. ``"total_counts"``). If `None` (default), the library size
+        is the per-cell sum over the gene-pair genes only. That sum depends on which other
+        interactions are in the database and can track the tested genes themselves, so a
+        warning is emitted when it enters the parametric test or the centering of the
+        non-parametric test. The default permutation test (no centering) does not use it.
 
     Returns
     -------
@@ -166,6 +175,14 @@ def compute_ct_cell_communication(
     adata.uns["center_counts_for_np_test"] = center_counts_for_np_test
     adata.uns["mean"] = mean
     adata.uns["fix_gp"] = bool(fix_gp)
+    set_ccc_umi_counts_obs_key(
+        adata,
+        umi_counts_obs_key,
+        model,
+        test,
+        center_counts_for_np_test,
+        "compute_ct_cell_communication",
+    )
 
     run_ct_cell_communication_analysis(
         adata,
@@ -384,7 +401,7 @@ def run_ct_cell_communication_analysis(
             adata, genes, layer_key_p_test, dense=True, cells=cells
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
-        num_umi = counts.sum(dim=0)
+        num_umi = library_size_tensor(adata, counts, cells, device)
         sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
         del counts
         sides = standardize_ct_counts(adata, sides, model, num_umi, sample_specific, cell_types)
@@ -557,7 +574,7 @@ def run_ct_cell_communication_analysis(
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         sides_np, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
         if center_counts_for_np_test:
-            num_umi = counts.sum(dim=0)
+            num_umi = library_size_tensor(adata, counts, cells, device)
             sides_np = standardize_ct_counts(
                 adata, sides_np, model, num_umi, sample_specific, cell_types
             )
@@ -1126,7 +1143,7 @@ def compute_ct_interacting_cell_scores(
             adata, genes, layer_key_p_test, dense=True, cells=cells
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
-        num_umi = counts.sum(dim=0)
+        num_umi = library_size_tensor(adata, counts, cells, device)
 
         # Prepare counts_1 and counts_2
         counts_1 = []
@@ -1266,7 +1283,7 @@ def compute_ct_interacting_cell_scores(
         counts_2 = torch.stack(counts_2)
 
         if center_counts_for_np_test:
-            num_umi = counts.sum(dim=0)
+            num_umi = library_size_tensor(adata, counts, cells, device)
             from scviva.tools.harreman.hotspot.local_autocorrelation import standardize_counts
 
             counts_1 = standardize_counts(adata, counts_1, model, num_umi, sample_specific)
@@ -1617,7 +1634,7 @@ def get_ct_cell_communication_results(
 
         counts = counts_from_anndata_for_genes(adata, genes, layer_key_p_test, dense=True)
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
-        num_umi = counts.sum(dim=0)
+        num_umi = library_size_tensor(adata, counts, None, device)
         counts_std = standardize_ct_counts(
             adata, counts, model, num_umi, sample_specific, cell_types
         )
@@ -1657,7 +1674,7 @@ def get_ct_cell_communication_results(
         counts = counts_from_anndata_for_genes(adata, genes, layer_key_np_test, dense=True)
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         if adata.uns.get("center_counts_for_np_test", False):
-            num_umi = counts.sum(dim=0)
+            num_umi = library_size_tensor(adata, counts, None, device)
             counts = standardize_ct_counts(
                 adata, counts, model, num_umi, sample_specific, cell_types
             )
