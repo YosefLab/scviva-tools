@@ -147,6 +147,23 @@ def _homomeric_mask(gene_pairs, device) -> torch.Tensor:
     )
 
 
+def _csr_weights(weights, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """The weights and their transpose as torch CSR tensors of the statistics dtype."""
+    # Imported here: hotspot imports harreman.tools (knn), so a module-level import is circular.
+    from scviva.tools.harreman.hotspot.local_autocorrelation import _to_torch_csr
+
+    weights = weights.tocsr()
+    dtype = stats_dtype(device)
+    return _to_torch_csr(weights, dtype, device), _to_torch_csr(weights.T.tocsr(), dtype, device)
+
+
+def _spmm(weights, dense):
+    """Sparse x dense product (split over columns when too large for the CPU kernel)."""
+    from scviva.tools.harreman.hotspot.local_autocorrelation import _spmm as spmm
+
+    return spmm(weights, dense)
+
+
 def _standardize(adata, counts, model, num_umi, sample_specific):
     """Standardize ``counts`` (rows x cells) with the expression ``model``, in place.
 
@@ -431,18 +448,13 @@ def run_cell_communication_analysis(
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
 
     # Compute weights
-    weights = get_non_redundant_weights(adata).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=stats_dtype(device), device=device),
-        torch.Size(weights.shape),
-        device=device,
-    )
+    # CSR, with the transpose built once: the CPU products are several times faster than COO.
+    weights, weights_t = _csr_weights(get_non_redundant_weights(adata), device)
 
     # Compute node degree
-    row_degrees = torch.sparse.sum(weights, dim=1).to_dense()
-    col_degrees = torch.sparse.sum(weights, dim=0).to_dense()
-    D = row_degrees + col_degrees
+    # row sums + column sums
+    ones = torch.ones((weights.shape[0], 1), dtype=weights.dtype, device=device)
+    D = (_spmm(weights, ones) + _spmm(weights_t, ones))[:, 0]
 
     adata.uns["D"] = D.cpu().numpy()
 
@@ -457,7 +469,7 @@ def run_cell_communication_analysis(
 
         adata.uns["ccc_results"]["p"] = {"gp": {}, "m": {}}
 
-        Wtot2 = torch.tensor((weights.data**2).sum(), dtype=stats_dtype(device), device=device)
+        Wtot2 = (weights.values() ** 2).sum()
 
         # Load counts
         counts = counts_from_anndata_for_genes(
@@ -473,8 +485,8 @@ def run_cell_communication_analysis(
         counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
-        WX2t = torch.sparse.mm(weights, counts_2.T)
-        WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
+        WX2t = _spmm(weights, counts_2.T)
+        WtX2t = _spmm(weights_t, counts_2.T)
         cs_gp = (counts_1.T * WX2t).sum(0) + (counts_1.T * WtX2t).sum(0)
         same_gene_mask = _homomeric_mask(gene_pairs, device)
         cs_gp[same_gene_mask] = cs_gp[same_gene_mask] / 2
@@ -485,8 +497,8 @@ def run_cell_communication_analysis(
         adata.uns["ccc_results"]["p"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         # Compute second moments
-        WX1t = torch.sparse.mm(weights, counts_1.T)
-        WtX1t = torch.sparse.mm(weights.transpose(0, 1), counts_1.T)
+        WX1t = _spmm(weights, counts_1.T)
+        WtX1t = _spmm(weights_t, counts_1.T)
         eg2_a = (WX1t + WtX1t).pow(2).sum(dim=0)
         eg2_b = (WX2t + WtX2t).pow(2).sum(dim=0)
         eg2s_gp = (eg2_a, eg2_b)
@@ -554,10 +566,10 @@ def run_cell_communication_analysis(
 
         # W @ counts_2 of the observed data: the observed scores, and the permutations of
         # counts_1 (which leave it unchanged).
-        weights_t = weights.transpose(0, 1)
-        c1_t = counts_1.T
-        WX2t_obs = torch.sparse.mm(weights, counts_2.T)
-        WtX2t_obs = torch.sparse.mm(weights_t, counts_2.T)
+        c1_t = counts_1.T.contiguous()
+        c2_t = counts_2.T.contiguous()
+        WX2t_obs = _spmm(weights, c2_t)
+        WtX2t_obs = _spmm(weights_t, c2_t)
 
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
@@ -594,13 +606,13 @@ def run_cell_communication_analysis(
         torch.manual_seed(seed)
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
-            c1_perm_t = counts_1[:, idx].T
-            c2_perm_t = counts_2[:, idx].T
+            c1_perm_t = c1_t[idx]
+            c2_perm_t = c2_t[idx]
 
             # (a) counts_2 permuted; homomeric pairs permute both sides together.
             c1_a_t = torch.where(same_gene_mask, c1_perm_t, c1_t)
-            WX2t_a = torch.sparse.mm(weights, c2_perm_t)
-            WtX2t_a = torch.sparse.mm(weights_t, c2_perm_t)
+            WX2t_a = _spmm(weights, c2_perm_t)
+            WtX2t_a = _spmm(weights_t, c2_perm_t)
             cs_a = (c1_a_t * WX2t_a).sum(0) + (c1_a_t * WtX2t_a).sum(0)
             cs_a[same_gene_mask] = cs_a[same_gene_mask] / 2
             cs_m_a = compute_metabolite_cs(cs_a, gene_pair_dict, interacting_cell_scores=False)
@@ -939,13 +951,8 @@ def compute_interacting_cell_scores(
     cells = adata.obs_names if not use_raw else adata.raw.obs_names
 
     # Compute weights
-    weights = get_non_redundant_weights(adata).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=stats_dtype(device), device=device),
-        torch.Size(weights.shape),
-        device=device,
-    )
+    # CSR, with the transpose built once: the CPU products are several times faster than COO.
+    weights, weights_t = _csr_weights(get_non_redundant_weights(adata), device)
 
     gene_pair_dict = _gene_pair_dict(metabolite_gene_pair_df, gene_pairs_sig)
     metabolites = list(gene_pair_dict.keys())
@@ -964,7 +971,7 @@ def compute_interacting_cell_scores(
 
         adata.uns["interacting_cell_results"]["p"] = {"gp": {}, "m": {}}
 
-        Wtot2 = torch.tensor((weights.data**2).sum(), dtype=stats_dtype(device), device=device)
+        Wtot2 = (weights.values() ** 2).sum()
 
         # Load counts
         counts = counts_from_anndata_for_genes(
@@ -979,8 +986,8 @@ def compute_interacting_cell_scores(
         counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
-        WX2t = torch.sparse.mm(weights, counts_2.T)
-        WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
+        WX2t = _spmm(weights, counts_2.T)
+        WtX2t = _spmm(weights_t, counts_2.T)
         cs_gp = (counts_1.T * WX2t) + (counts_1.T * WtX2t)
         same_gene_mask = _homomeric_mask(gene_pairs_sig, device)
         cs_gp[:, same_gene_mask] = cs_gp[:, same_gene_mask] / 2
@@ -992,8 +999,8 @@ def compute_interacting_cell_scores(
 
         if compute_significance in ["parametric", "both"]:
             # Compute second moments
-            WX1t = torch.sparse.mm(weights, counts_1.T)
-            WtX1t = torch.sparse.mm(weights.transpose(0, 1), counts_1.T)
+            WX1t = _spmm(weights, counts_1.T)
+            WtX1t = _spmm(weights_t, counts_1.T)
             eg2_a = (WX1t + WtX1t).pow(2)
             eg2_b = (WX2t + WtX2t).pow(2)
             eg2s_gp = (eg2_a, eg2_b)
@@ -1072,10 +1079,10 @@ def compute_interacting_cell_scores(
 
         # W @ counts_2 of the observed data: the observed scores, and the permutations of
         # counts_1 (which leave it unchanged).
-        weights_t = weights.transpose(0, 1)
-        c1_t = counts_1.T
-        WX2t_obs = torch.sparse.mm(weights, counts_2.T)
-        WtX2t_obs = torch.sparse.mm(weights_t, counts_2.T)
+        c1_t = counts_1.T.contiguous()
+        c2_t = counts_2.T.contiguous()
+        WX2t_obs = _spmm(weights, c2_t)
+        WtX2t_obs = _spmm(weights_t, c2_t)
 
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
@@ -1112,13 +1119,13 @@ def compute_interacting_cell_scores(
             torch.manual_seed(seed)
             for i in tqdm(range(M), desc="Permutation test"):
                 idx = torch.randperm(n_cells, device=device)
-                c1_perm_t = counts_1[:, idx].T
-                c2_perm_t = counts_2[:, idx].T
+                c1_perm_t = c1_t[idx]
+                c2_perm_t = c2_t[idx]
 
                 # (a) counts_2 permuted; homomeric pairs permute both sides together.
                 c1_a_t = torch.where(same_gene_mask, c1_perm_t, c1_t)
-                WX2t_a = torch.sparse.mm(weights, c2_perm_t)
-                WtX2t_a = torch.sparse.mm(weights_t, c2_perm_t)
+                WX2t_a = _spmm(weights, c2_perm_t)
+                WtX2t_a = _spmm(weights_t, c2_perm_t)
                 cs_a = (c1_a_t * WX2t_a) + (c1_a_t * WtX2t_a)
                 cs_a[:, same_gene_mask] = cs_a[:, same_gene_mask] / 2
                 cs_m_a = compute_metabolite_cs(cs_a, gene_pair_dict, interacting_cell_scores=True)

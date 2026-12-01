@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+# Data with at most this many dimensions is searched exactly even when `exact=False`.
+_EXACT_MAX_DIMS = 3
+
+
 def find_knn(
     data: np.ndarray,
     K: int,
@@ -52,7 +56,8 @@ def find_knn(
         (matches R VISION's RANN output exactly, slower for large datasets).
         If ``False`` (default), use ``pynndescent`` when available for an
         approximate O(n log n) search, falling back to sklearn if the package
-        is not installed.
+        is not installed. Data with up to 3 dimensions is always searched
+        exactly, which is faster there.
 
     Returns
     -------
@@ -61,7 +66,9 @@ def find_knn(
     distances : ndarray of shape (n_cells, K)
         Euclidean distances to each of the K nearest neighbors.
     """
-    if not exact:
+    # Up to 3 dimensions (e.g. spatial coordinates) the exact tree search is faster than the
+    # approximate one (30k cells in 2-D, K=173: 0.4 s vs 1.5 s), which it replaces.
+    if not exact and data.shape[1] > _EXACT_MAX_DIMS:
         try:
             from pynndescent import NNDescent
 

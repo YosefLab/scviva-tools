@@ -55,9 +55,8 @@ def _rank_cols(X: np.ndarray) -> np.ndarray:
     layout): each thread gets a contiguous row, so reads are cache-friendly.
     Falls back to scipy column-by-column when numba is unavailable.
 
-    Ties receive ordinal ranks (not average) on the numba path; for
-    continuous float scores the practical difference from average-rank ties
-    is negligible (<1 rank unit, ~0.003% of n_cells).
+    Ties receive the average of their ranks (``ties.method="average"`` of R VISION's
+    ``colRanks``), on the values cast to float32.
 
     Parameters
     ----------
@@ -104,8 +103,16 @@ def _build_rank_cols_numba():
             for i in nb.prange(m):
                 row = X[i, :].copy()  # contiguous read in C-order
                 order = np.argsort(row)
-                for k in range(n):
-                    out[i, order[k]] = float(k + 1)
+                k = 0
+                while k < n:
+                    # a run of tied values takes the average of its ranks k+1 .. end
+                    end = k + 1
+                    while end < n and row[order[end]] == row[order[k]]:
+                        end += 1
+                    rank = 0.5 * (k + 1 + end)
+                    for j in range(k, end):
+                        out[i, order[j]] = rank
+                    k = end
             return out
 
         return _impl

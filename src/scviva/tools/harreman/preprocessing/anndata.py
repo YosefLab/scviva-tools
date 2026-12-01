@@ -577,6 +577,11 @@ def recover_uns_harreman(adata):
     def recover_tuple_or_list(g):
         return g.split(" - ") if " - " in g else g
 
+    def recover_index(g):
+        """A gene index, or the list of indices of a complex (written as "i - j")."""
+        g = str(g)
+        return [int(val) for val in g.split(" - ")] if " - " in g else int(g)
+
     if "gene_pairs_per_metabolite" in adata.uns:
         for _key, subdict in adata.uns["gene_pairs_per_metabolite"].items():
             subdict["gene_pair"] = [
@@ -605,19 +610,13 @@ def recover_uns_harreman(adata):
 
     if "gene_pairs_ind_per_ct_pair" in adata.uns:
         adata.uns["gene_pairs_ind_per_ct_pair"] = {
-            tuple(k.split(" - ")): [
-                (recover_tuple_or_list(str(pair[0])), recover_tuple_or_list(str(pair[1])))
-                for pair in v
-            ]
+            tuple(k.split(" - ")): [(recover_index(pair[0]), recover_index(pair[1])) for pair in v]
             for k, v in adata.uns["gene_pairs_ind_per_ct_pair"].items()
         }
 
     if "gene_pairs_ind_per_ct_pair_sig" in adata.uns:
         adata.uns["gene_pairs_ind_per_ct_pair_sig"] = {
-            tuple(k.split(" - ")): [
-                (recover_tuple_or_list(str(pair[0])), recover_tuple_or_list(str(pair[1])))
-                for pair in v
-            ]
+            tuple(k.split(" - ")): [(recover_index(pair[0]), recover_index(pair[1])) for pair in v]
             for k, v in adata.uns["gene_pairs_ind_per_ct_pair_sig"].items()
         }
 

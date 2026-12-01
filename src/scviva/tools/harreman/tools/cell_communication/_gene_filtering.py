@@ -538,11 +538,16 @@ def compute_gene_pairs(
                             gene_pairs_per_ct_pair.setdefault((ct1, ct2), []).append((var1, var2))
 
     # Save results
-    adata.uns.setdefault("gene_pairs", gene_pairs)
+    # Assigned, not `setdefault`: a second call (other filters, database or cell-type pairs)
+    # must not keep the pairs of the first.
+    adata.uns["gene_pairs"] = gene_pairs
     if ct_specific:
-        adata.uns.setdefault("cell_type_pairs", ct_pairs)
-        adata.uns.setdefault("gene_pairs_per_ct_pair", gene_pairs_per_ct_pair)
-    adata.uns.setdefault("gene_pairs_per_metabolite", gene_pairs_per_metabolite)
+        adata.uns["cell_type_pairs"] = ct_pairs
+        adata.uns["gene_pairs_per_ct_pair"] = gene_pairs_per_ct_pair
+    else:
+        adata.uns.pop("cell_type_pairs", None)
+        adata.uns.pop("gene_pairs_per_ct_pair", None)
+    adata.uns["gene_pairs_per_metabolite"] = gene_pairs_per_metabolite
 
     if verbose:
         print("Finished computing gene pairs in %.3f seconds" % (time.time() - start))

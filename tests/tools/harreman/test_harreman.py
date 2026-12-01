@@ -1,5 +1,3 @@
-import tempfile
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -297,6 +295,24 @@ def test_calculate_super_module_scores_matches_per_call_smoothing(adata_with_aut
     np.testing.assert_array_equal(sm_scores["Module 2"], adata.obsm["module_scores"]["Module 2"])
 
 
+def test_create_modules_core_only(adata_blob_modules):
+    """core_only=True assigns no more genes than the default, and splits no default module."""
+    adata = adata_blob_modules
+    full = adata.uns["modules"].copy()
+    _ha(adata).hs.create_modules(min_gene_threshold=3, core_only=True)
+    core = adata.uns["modules"]
+    assert core.index.equals(full.index)
+    assigned = core != -1
+    assert assigned.sum() >= 15  # the three planted programs keep their genes
+    assert (full[assigned] != -1).all()
+    for module in sorted(set(core[assigned])):
+        assert full[core == module].nunique() == 1
+    # the planted five-gene programs stay together
+    for start in (0, 5, 10):
+        assert core.iloc[start : start + 5].nunique() == 1
+        assert core.iloc[start] != -1
+
+
 def test_compute_top_scoring_modules(adata_with_autocorrelation):
     adata = adata_with_autocorrelation
     _set_modules(adata)
@@ -520,15 +536,20 @@ def test_counts_from_anndata_explicit_layer(adata_spatial):
     assert counts.shape == (adata_spatial.n_vars, adata_spatial.n_obs)
 
 
-def test_write_read_h5ad_roundtrip(adata_with_autocorrelation):
+def test_write_read_h5ad_roundtrip(adata_with_autocorrelation, tmp_path):
     genes = adata_with_autocorrelation.var_names[:5].tolist()
     _ha(adata_with_autocorrelation).hs.compute_local_correlation(genes=genes)
-    with tempfile.NamedTemporaryFile(suffix=".h5ad", delete=False) as f:
-        path = f.name
+    # index tables of the cell-type-aware results: gene indices, lists for complexes
+    index_pairs = {("a", "b"): [(0, 1), ([2, 3], 4)], ("b", "a"): [(5, [0, 1])]}
+    adata_with_autocorrelation.uns["gene_pairs_ind_per_ct_pair"] = dict(index_pairs)
+    adata_with_autocorrelation.uns["gene_pairs_ind_per_ct_pair_sig"] = dict(index_pairs)
+    path = str(tmp_path / "harreman.h5ad")
     write_h5ad(adata_with_autocorrelation, filename=path)
     recovered = read_h5ad(path)
     assert "gene_autocorrelation_results" in recovered.uns
     assert "lc_zs" in recovered.uns
+    assert recovered.uns["gene_pairs_ind_per_ct_pair"] == index_pairs
+    assert recovered.uns["gene_pairs_ind_per_ct_pair_sig"] == index_pairs
 
 
 def test_write_h5ad_no_filename_raises(adata_spatial):

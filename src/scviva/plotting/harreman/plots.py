@@ -219,6 +219,7 @@ def average_local_correlation_plot(
         mod_reordered = [avg_local_correlation_z.index[i] for i in reordered_indices]
 
     mod_map = {}
+    mod_reordered = np.asarray(mod_reordered)  # elementwise `== x` below
     y = np.arange(len(mod_reordered))
 
     for x in mod_reordered:
@@ -340,6 +341,7 @@ def module_score_correlation_plot(
         mod_reordered = [cor_matrix.index[i] for i in reordered_indices]
 
     mod_map = {}
+    mod_reordered = np.asarray(mod_reordered)  # elementwise `== x` below
     y = np.arange(len(mod_reordered))
 
     for x in mod_reordered:
@@ -556,8 +558,8 @@ def plot_ct_interacting_cell_scores(
         AnnData containing per-cell-type interaction scores.
     deconv_adata : AnnData, optional
         Deconvolved AnnData (one row per spot and cell type) the scores were computed on. Its
-        scores are summed per spot (``deconv_adata.obs["barcodes"]``) and plotted on the spots
-        of ``adata``; ``adata`` is not modified.
+        scores are summed per spot (the ``obs`` column named by ``uns["barcode_key"]``, default
+        ``"barcodes"``) and plotted on the spots of ``adata``; ``adata`` is not modified.
     cell_type_pair : list of str or list of tuple
         Cell type pairs to visualize
         - tuple: ("T cell", "Macrophage")
@@ -609,12 +611,13 @@ def plot_ct_interacting_cell_scores(
         interacting_cell_scores_m = adata.obsm[m_key]
     else:
         # The deconvolved rows are (spot, cell type): their scores are summed per spot.
-        if "barcodes" not in deconv_adata.obs:
+        barcode_key = deconv_adata.uns.get("barcode_key", "barcodes")
+        if barcode_key not in deconv_adata.obs:
             raise KeyError(
-                'deconv_adata.obs["barcodes"] (the spot of each deconvolved row) is missing; '
-                "build deconv_adata with setup_deconv_adata."
+                f'deconv_adata.obs["{barcode_key}"] (the spot of each deconvolved row) is '
+                "missing; build deconv_adata with setup_deconv_adata."
             )
-        barcodes = deconv_adata.obs["barcodes"].to_numpy()
+        barcodes = deconv_adata.obs[barcode_key].to_numpy()
 
         def per_spot(key):
             scores = pd.DataFrame(deconv_adata.obsm[key])
@@ -800,7 +803,26 @@ def plot_sig_mod_correlation(
     subset_modules: list | None = None,
     cmap: str | None = "RdBu_r",
 ):
-    """Plot signature-module correlation heatmap."""
+    """Plot the signature-module correlations of ``integrate_vision_hotspot_results``.
+
+    Clustered heatmap of the correlation coefficients between VISION signatures
+    and Hotspot modules; only signatures and modules with a significant entry are shown, and
+    significant entries are marked with ``*`` (< 0.05), ``**`` (< 0.005) or ``***`` (< 0.0005).
+
+    Parameters
+    ----------
+    adata : AnnData
+        AnnData with ``uns['sig_mod_correlation_coefs']`` and ``uns['sig_mod_correlation_FDR']`` /
+        ``uns['sig_mod_correlation_pvals']`` (signatures x modules).
+    x_rotation, y_rotation : int, default 0
+        Rotation (in degrees) of the tick labels.
+    use_FDR : bool, default True
+        Use the FDR for significance; otherwise the p-values.
+    subset_signatures, subset_modules : list, optional
+        Signatures / modules to plot.
+    cmap : str, default "RdBu_r"
+        Colormap.
+    """
     coef = (
         adata.uns["sig_mod_correlation_coefs"]
         if "sig_mod_correlation_coefs" in adata.uns.keys()
@@ -884,7 +906,26 @@ def plot_sig_mod_enrichment(
     subset_modules: list | None = None,
     cmap: str | None = "RdBu_r",
 ):
-    """Plot signature-module enrichment heatmap."""
+    """Plot the signature-module enrichment of ``integrate_vision_hotspot_results``.
+
+    Clustered heatmap of the gene-overlap enrichment statistics between VISION signatures
+    and Hotspot modules; only signatures and modules with a significant entry are shown, and
+    significant entries are marked with ``*`` (< 0.05), ``**`` (< 0.005) or ``***`` (< 0.0005).
+
+    Parameters
+    ----------
+    adata : AnnData
+        AnnData with ``uns['sig_mod_enrichment_stats']`` and ``uns['sig_mod_enrichment_FDR']`` /
+        ``uns['sig_mod_enrichment_pvals']`` (signatures x modules).
+    x_rotation, y_rotation : int, default 0
+        Rotation (in degrees) of the tick labels.
+    use_FDR : bool, default True
+        Use the FDR for significance; otherwise the p-values.
+    subset_signatures, subset_modules : list, optional
+        Signatures / modules to plot.
+    cmap : str, default "RdBu_r"
+        Colormap.
+    """
     coef = (
         adata.uns["sig_mod_enrichment_stats"]
         if "sig_mod_enrichment_stats" in adata.uns.keys()
@@ -950,6 +991,8 @@ def plot_sig_mod_enrichment(
                 va="center",
                 color="black",
             )
+
+    plt.show()
 
 
 def plot_interaction_module_correlation(

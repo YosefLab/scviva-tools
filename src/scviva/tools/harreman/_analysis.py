@@ -1127,4 +1127,6 @@ class HarremanPlottingAccessor:
     plot_interaction_module_correlation = adata_delegate(
         _PL, "plot_interaction_module_correlation"
     )
+    plot_sig_mod_correlation = adata_delegate(_PL, "plot_sig_mod_correlation")
+    plot_sig_mod_enrichment = adata_delegate(_PL, "plot_sig_mod_enrichment")
     del _PL

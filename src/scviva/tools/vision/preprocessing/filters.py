@@ -38,7 +38,7 @@ def filter_genes_novar(
     """
     _, gene_var = _get_mean_var(X, axis=0)
     passing = gene_var != 0
-    logger.info("No-variance filter: %d / %d genes retained.", passing.sum(), len(passing))
+    logger.info("No-variance filter: %d / %d genes retained.", int(passing.sum()), len(passing))
     return passing
 
 
@@ -69,7 +69,7 @@ def filter_genes_threshold(
     logger.info(
         "Threshold filter (min %d cells): %d / %d genes retained.",
         threshold,
-        passing.sum(),
+        int(passing.sum()),
         len(passing),
     )
     return passing
@@ -175,7 +175,7 @@ def filter_genes_fano(
         "Fano filter (%.1f MADs, %d bins): %d / %d genes retained.",
         num_mad,
         n_bins,
-        passing.sum(),
+        int(passing.sum()),
         n_genes,
     )
     return passing
@@ -262,7 +262,7 @@ def apply_filters(
     logger.info(
         "apply_filters(%s): %d / %d genes retained.",
         list(filters),
-        passing.sum(),
+        int(passing.sum()),
         n_genes,
     )
     return passing
