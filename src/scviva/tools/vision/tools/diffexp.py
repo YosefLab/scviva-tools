@@ -153,7 +153,7 @@ def _get_mean_var(X) -> tuple[np.ndarray, np.ndarray]:
     Notes
     -----
     This is a local, independent copy kept separate from
-    :func:`~._normalization._get_mean_var` (which uses ``ddof=1``); the two
+    ``_get_mean_var`` of ``scviva.tools.vision._utils`` (which uses ``ddof=1``); the two
     are not interchangeable and this one is used only within this module,
     matching the original vendored visionpy implementation.
 
@@ -272,10 +272,6 @@ class _RankGenes:
         self.pts_rest = None
 
         self.stats = None
-
-        # for logreg only
-        self.grouping_mask = adata.obs[groupby].isin(self.groups_order)
-        self.grouping = adata.obs.loc[self.grouping_mask, groupby]
 
     def _basic_stats(self) -> None:
         """Populate per-group (and per-reference) means, variances and pts."""
@@ -455,11 +451,7 @@ class _RankGenes:
         Parameters
         ----------
         method : {"wilcoxon"} or None
-            Statistical test to run. Only ``"wilcoxon"`` is implemented;
-            ``"t-test"``, ``"t-test_overestim_var"`` and ``"logreg"`` are
-            dispatched to methods that are not defined on this class and
-            will raise ``AttributeError`` (matching the upstream vendored
-            behaviour, where only the Wilcoxon path is implemented).
+            Statistical test to run. Only ``"wilcoxon"`` is implemented.
         corr_method : {"benjamini-hochberg", "bonferroni"}, default "benjamini-hochberg"
             Multiple-testing correction applied to the p-values.
         n_genes_user : int or None, default None
@@ -470,14 +462,11 @@ class _RankGenes:
         tie_correct : bool, default False
             Passed through to :meth:`wilcoxon`.
         **kwds
-            Passed through to the underlying test method.
+            Ignored (accepted for compatibility with scanpy's signature).
         """
-        if method in {"t-test", "t-test_overestim_var"}:
-            generate_test_results = self.t_test(method)
-        elif method == "wilcoxon":
-            generate_test_results = self.wilcoxon(tie_correct)
-        elif method == "logreg":
-            generate_test_results = self.logreg(**kwds)
+        if method != "wilcoxon":
+            raise ValueError("Only the Wilcoxon test is implemented.")
+        generate_test_results = self.wilcoxon(tie_correct)
 
         self.stats = None
 
@@ -607,9 +596,6 @@ def rank_genes_groups(
         Accepted for compatibility with scanpy's signature. The legacy
         ``only_positive`` key is honoured (as the inverse of ``rankby_abs``);
         other keys are ignored by the Wilcoxon test.
-        For instance, you can pass `penalty='l1'` to try to come up with a
-        minimal set of genes that are good predictors (sparse solution meaning
-        few non-zero fitted coefficients).
 
     Returns
     -------
@@ -624,7 +610,7 @@ def rank_genes_groups(
     **logfoldchanges** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
         Structured array to be indexed by group id storing the log2
         fold change for each gene for each group. Ordered according to
-        scores. Only provided if method is 't-test' like.
+        scores.
         Note: this is an approximation calculated from mean-log values.
         With `log_transformed=False`, the difference of the group means.
     **pvals** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
@@ -694,7 +680,7 @@ def rank_genes_groups(
         adata, groups_order, groupby, reference, use_raw, layer, pts, log_transformed
     )
 
-    if log_transformed and check_nonnegative_integers(test_obj.X) and method != "logreg":
+    if log_transformed and check_nonnegative_integers(test_obj.X):
         logg.warning(
             "It seems you use rank_genes_groups on the raw count data. "
             "Please logarithmize your data before calling rank_genes_groups."
@@ -744,13 +730,9 @@ def rank_genes_groups(
             f"added to `.uns[{key_added!r}]`\n"
             "    'names', sorted np.recarray to be indexed by group ids\n"
             "    'scores', sorted np.recarray to be indexed by group ids\n"
-            + (
-                "    'logfoldchanges', sorted np.recarray to be indexed by group ids\n"
-                "    'pvals', sorted np.recarray to be indexed by group ids\n"
-                "    'pvals_adj', sorted np.recarray to be indexed by group ids"
-                if method in {"t-test", "t-test_overestim_var", "wilcoxon"}
-                else ""
-            )
+            "    'logfoldchanges', sorted np.recarray to be indexed by group ids\n"
+            "    'pvals', sorted np.recarray to be indexed by group ids\n"
+            "    'pvals_adj', sorted np.recarray to be indexed by group ids"
         ),
     )
     return adata if copy else None

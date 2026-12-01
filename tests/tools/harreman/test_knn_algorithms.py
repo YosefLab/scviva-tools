@@ -158,7 +158,7 @@ def test_gpu_dispatch(monkeypatch, sample_key):
 
 
 @pytest.mark.parametrize("error", [MemoryError, ValueError, RuntimeError, ImportError])
-def test_gpu_neighbors_returns_none_on_failure(monkeypatch, error):
+def test_gpu_neighbors_returns_none_on_failure(monkeypatch, real_gpu_neighbors, error):
     import sys
     import types
 

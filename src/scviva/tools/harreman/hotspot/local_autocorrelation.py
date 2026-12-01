@@ -1,4 +1,5 @@
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
@@ -17,6 +18,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
     warn_restricted_num_umi,
+    warn_unstandardized_none_model,
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
@@ -44,8 +46,8 @@ def load_metabolic_genes(
 
     Parameters
     ----------
-    species : {"mouse", "human"}, optional (default: "mouse")
-        Species used to select the correct metabolic gene list .
+    species : {"mouse", "human"}
+        Species used to select the metabolic gene list.
 
     Returns
     -------
@@ -80,8 +82,8 @@ def compute_local_autocorrelation(
     M: int | None = 1000,
     seed: int | None = 42,
     check_analytic_null: bool = False,
-    device: int | str | torch.device = "auto",
-    accelerator: str = "auto",
+    device: str | torch.device = "auto",
+    accelerator: str | None = None,
     verbose: bool = False,
 ):
     """
@@ -98,7 +100,10 @@ def compute_local_autocorrelation(
         ligand-receptor database.
     model : {"danb", "bernoulli", "normal", "none"}
         Normalization model to use for centering gene expression. Required: the default
-        `None` raises a `ValueError`.
+        `None` raises a `ValueError`. `"danb"`, `"normal"` and `"bernoulli"` are count
+        models. `"none"` does no centering and is only valid for values already standardized
+        per gene (mean 0, variance 1): on counts its Z-scores are not calibrated, and a
+        `UserWarning` is emitted.
     genes : list, optional
         List of gene names to include in the analysis. If `None`, all genes are used or
         selected via metabolic/pathway filters.
@@ -123,11 +128,11 @@ def compute_local_autocorrelation(
     check_analytic_null : bool, optional (default: False)
         Whether to evaluate Z-scores under an analytic null distribution using permutation
         Z-scores.
-    device : int, str, or torch.device, optional (default: "auto")
-        Device to use for computation. If `"auto"` or a device index, this is resolved with
-        :func:`scvi.model._utils.parse_device_args`.
-    accelerator : str, optional (default: "auto")
-        Accelerator type to use when resolving `device`.
+    device : str or torch.device, optional (default: "auto")
+        Device to use for computation. `"auto"` takes CUDA if available, then MPS, then the
+        CPU (:func:`scviva.utils.resolve_device`).
+    accelerator : str, optional
+        Deprecated and ignored; choose the device with `device`.
     verbose : bool, optional (default: False)
         Whether to print progress and status messages.
 
@@ -153,6 +158,12 @@ def compute_local_autocorrelation(
         except (RuntimeError, ValueError):
             pass
 
+    if accelerator is not None:
+        warnings.warn(
+            "`accelerator` is ignored and will be removed; choose the device with `device`.",
+            FutureWarning,
+            stacklevel=2,
+        )
     device = resolve_device(device)
 
     adata.uns["layer_key"] = layer_key
@@ -195,6 +206,7 @@ def compute_local_autocorrelation(
 
     counts = counts[~mask]
     genes = genes[~mask]
+    warn_unstandardized_none_model(model, counts, "compute_local_autocorrelation")
 
     # UMI counts. Without umi_counts_obs_key this is the sum over the analysed genes only,
     # which differs from the full library size when the genes are restricted.

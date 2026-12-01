@@ -113,7 +113,10 @@ def compute_knn_graph(
         ``adata.uns["sample_key"]`` left by a previous call is then removed once the new graph
         is built (a call that raises leaves it in place).
     tree
-        Root tree node. Can be created using ete3.Tree
+        Root tree node, e.g. an ``ete3.Tree`` (``ete3`` does not import on Python >= 3.13). Any
+        object with its node interface works: iteration over the leaves, ``is_leaf()``,
+        ``is_root()``, ``children``, ``up`` and ``name``. Every leaf searches the whole tree,
+        so the cost grows with the square of the number of cells.
     use_gpu
         Whether to use GPU acceleration via cuML (exact brute-force search), only with
         ``algorithm="auto"``. ``None`` (default) tries GPU and falls back to CPU automatically;

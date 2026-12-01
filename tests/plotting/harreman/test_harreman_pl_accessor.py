@@ -39,5 +39,7 @@ def test_pl_accessor_methods(adata_spatial):
         "plot_interacting_cell_scores",
         "plot_ct_interacting_cell_scores",
         "plot_interaction_module_correlation",
+        "plot_sig_mod_correlation",
+        "plot_sig_mod_enrichment",
     ]:
         assert callable(getattr(ha.pl, method)), f"ha.pl.{method} not callable"
