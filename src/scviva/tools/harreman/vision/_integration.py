@@ -193,7 +193,7 @@ def integrate_vision_hotspot_results(
           (modules x signatures).
         - ``uns['sig_mod_correlation_FDR']``: BH-corrected FDR values
           (modules x signatures).
-        - ``uns['cor_method']``: the correlation method used.
+        - ``uns['sig_mod_correlation_method']``: the correlation method used.
         - ``varm['signatures_overlap']``: binary gene x overlap-signature matrix
           for signature-module intersections with p < 0.05.
         - ``obsm['signature_modules_overlap']``: per-cell scores for each
@@ -230,7 +230,7 @@ def integrate_vision_hotspot_results(
     adata.uns["sig_mod_enrichment_pvals"] = pvals_df
     adata.uns["sig_mod_enrichment_FDR"] = fdr_df
 
-    adata.uns["cor_method"] = cor_method
+    adata.uns["sig_mod_correlation_method"] = cor_method
     cor_coef_df, cor_pval_df, cor_fdr_df = _compute_sig_mod_correlation(
         adata, cor_method, use_super_modules
     )

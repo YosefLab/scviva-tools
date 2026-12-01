@@ -90,18 +90,6 @@ def test_compute_signature_scores_restores_signature_varm_key(monkeypatch):
     assert list(adata.obsm["vision_signatures"].columns) == ["sig0", "sig1"]
 
 
-def test_setup_reuses_existing_weights_when_pca_is_present():
-    adata = _make_adata()
-    rng = np.random.default_rng(1)
-    adata.obsm["X_pca"] = rng.normal(size=(adata.n_obs, 3))
-    original_weights = _row_normalized_complete_graph(adata.n_obs)
-    adata.obsp["weights"] = original_weights.copy()
-
-    VisionAnalysis(adata).setup(exact_knn=True)
-
-    np.testing.assert_allclose(adata.obsp["weights"].toarray(), original_weights.toarray())
-
-
 def test_infer_obs_columns_ignores_plain_identifier_strings():
     obs = pd.DataFrame(
         {

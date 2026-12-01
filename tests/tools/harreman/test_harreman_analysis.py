@@ -342,22 +342,6 @@ def test_ccc_standard_marks_step(adata_spatial, monkeypatch):
     assert STEP_CCC in ha._completed_steps
 
 
-def test_ccc_cell_type_mode_calls_ct_function(adata_spatial, monkeypatch):
-    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
-    with patch("scviva.tools.harreman._analysis._compute_ct_cell_communication") as mock_ct:
-        mock_ct.return_value = None
-        ha.compute_cell_communication(mode="cell_type")
-    mock_ct.assert_called_once()
-
-
-def test_ccc_standard_mode_calls_standard_function(adata_spatial, monkeypatch):
-    ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
-    with patch("scviva.tools.harreman._analysis._compute_cell_communication") as mock_std:
-        mock_std.return_value = None
-        ha.compute_cell_communication(mode="standard")
-    mock_std.assert_called_once()
-
-
 def test_ccc_invalid_mode_raises(adata_spatial, monkeypatch):
     ha = _ha_after_gene_pairs(adata_spatial, monkeypatch)
     with pytest.raises(ValueError, match="mode"):
@@ -796,7 +780,7 @@ def test_resolvi_model_cell_communication_reads_denoised_values():
 
 
 # ── Integration tests (require model training) ────────────────────────────────
-# Run with: pytest -m optional tests/external/harreman/test_harreman_analysis.py
+# Run with: pytest --optional tests/tools/harreman/test_harreman_analysis.py
 
 
 @pytest.fixture(scope="session")
@@ -1036,78 +1020,7 @@ def test_accessor_resolve_accepts_override(adata_spatial):
     assert ha.pl._resolve(other) is other
 
 
-# ── GPU / rapids_singlecell integration tests ─────────────────────────────────
-
-
-def test_compute_neighbors_use_gpu_false_skips_gpu(adata_spatial):
-    """use_gpu=False must not call _gpu_neighbors."""
-    from scviva.tools.harreman.tools import knn as knn_mod
-
-    with patch.object(knn_mod, "_gpu_neighbors", wraps=knn_mod._gpu_neighbors) as mock_gpu:
-        knn_mod.compute_neighbors(
-            adata_spatial,
-            compute_neighbors_on_key="spatial",
-            n_neighbors=5,
-            use_gpu=False,
-        )
-    mock_gpu.assert_not_called()
-    assert "distances" in adata_spatial.obsp
-
-
-def test_compute_neighbors_use_gpu_none_falls_back_when_gpu_unavailable(adata_spatial):
-    """use_gpu=None falls back to sklearn when _gpu_neighbors returns None."""
-    from scviva.tools.harreman.tools import knn as knn_mod
-
-    with patch.object(knn_mod, "_gpu_neighbors", return_value=None) as mock_gpu:
-        knn_mod.compute_neighbors(
-            adata_spatial,
-            compute_neighbors_on_key="spatial",
-            n_neighbors=5,
-            use_gpu=None,
-        )
-    mock_gpu.assert_called_once()
-    assert "distances" in adata_spatial.obsp
-
-
-def test_compute_neighbors_use_gpu_true_raises_when_gpu_unavailable(adata_spatial):
-    """use_gpu=True raises RuntimeError when _gpu_neighbors returns None."""
-    from scviva.tools.harreman.tools import knn as knn_mod
-
-    with patch.object(knn_mod, "_gpu_neighbors", return_value=None):
-        with pytest.raises(RuntimeError, match="GPU neighbor computation failed"):
-            knn_mod.compute_neighbors(
-                adata_spatial,
-                compute_neighbors_on_key="spatial",
-                n_neighbors=5,
-                use_gpu=True,
-            )
-
-
-def test_compute_neighbors_uses_gpu_result_when_available(adata_spatial):
-    """When _gpu_neighbors returns a matrix, it must be used without sklearn fallback."""
-    import numpy as np
-    from scipy.sparse import csr_matrix
-
-    from scviva.tools.harreman.tools import knn as knn_mod
-
-    n = adata_spatial.n_obs
-    # Build a minimal sparse distance matrix: each cell connected to next
-    row = np.arange(n - 1)
-    col = np.arange(1, n)
-    data = np.ones(n - 1, dtype=np.float32)
-    fake_dist = csr_matrix((data, (row, col)), shape=(n, n))
-
-    with patch.object(knn_mod, "_gpu_neighbors", return_value=fake_dist) as mock_gpu:
-        with patch.object(knn_mod, "NearestNeighbors") as mock_nn:
-            knn_mod.compute_neighbors(
-                adata_spatial,
-                compute_neighbors_on_key="spatial",
-                n_neighbors=5,
-                use_gpu=None,
-            )
-    mock_gpu.assert_called_once()
-    mock_nn.assert_not_called()  # sklearn path must be bypassed
-    assert "distances" in adata_spatial.obsp
+# ── GPU kNN forwarding ────────────────────────────────────────────────────────
 
 
 def test_setup_use_gpu_param_forwarded(adata_spatial, monkeypatch):

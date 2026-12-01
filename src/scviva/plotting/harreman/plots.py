@@ -600,7 +600,9 @@ def plot_ct_interacting_cell_scores(
     adata : AnnData
         AnnData containing per-cell-type interaction scores.
     deconv_adata : AnnData, optional
-        If provided, interaction results are copied from this object into `adata`.
+        Deconvolved AnnData (one row per spot and cell type) the scores were computed on. Its
+        scores are summed per spot (``deconv_adata.obs["barcodes"]``) and plotted on the spots
+        of ``adata``; ``adata`` is not modified.
     cell_type_pair : list of str or list of tuple
         Cell type pairs to visualize
         - tuple: ("T cell", "Macrophage")
@@ -645,13 +647,26 @@ def plot_ct_interacting_cell_scores(
             'Sample information not found. Run Harreman using the "sample_key" parameter.'
         )
 
-    if deconv_adata is not None:
-        adata.uns[f"ct_interacting_cell_results_{test_str}_gp_cs_df"] = deconv_adata.uns[
-            f"ct_interacting_cell_results_{test_str}_gp_cs_df"
-        ]
-        adata.uns[f"ct_interacting_cell_results_{test_str}_m_cs_df"] = deconv_adata.uns[
-            f"ct_interacting_cell_results_{test_str}_m_cs_df"
-        ]
+    gp_key = f"ct_interacting_cell_results_{test_str}_gp_cs_df"
+    m_key = f"ct_interacting_cell_results_{test_str}_m_cs_df"
+    if deconv_adata is None:
+        interacting_cell_scores_gp = adata.obsm[gp_key]
+        interacting_cell_scores_m = adata.obsm[m_key]
+    else:
+        # The deconvolved rows are (spot, cell type): their scores are summed per spot.
+        if "barcodes" not in deconv_adata.obs:
+            raise KeyError(
+                'deconv_adata.obs["barcodes"] (the spot of each deconvolved row) is missing; '
+                "build deconv_adata with setup_deconv_adata."
+            )
+        barcodes = deconv_adata.obs["barcodes"].to_numpy()
+
+        def per_spot(key):
+            scores = pd.DataFrame(deconv_adata.obsm[key])
+            return scores.groupby(barcodes).sum().reindex(adata.obs_names, fill_value=0)
+
+        interacting_cell_scores_gp = per_spot(gp_key)
+        interacting_cell_scores_m = per_spot(m_key)
 
     if interactions is None:
         raise ValueError("Please provide a LR pair or a metabolite.")
@@ -674,9 +689,6 @@ def plot_ct_interacting_cell_scores(
                 raise ValueError(
                     'Each element in "cell_type_pair" must be either a tuple or a string.'
                 )
-
-    interacting_cell_scores_gp = adata.obsm[f"ct_interacting_cell_results_{test_str}_gp_cs_df"]
-    interacting_cell_scores_m = adata.obsm[f"ct_interacting_cell_results_{test_str}_m_cs_df"]
 
     def match_columns(df, ct_pairs, interactions):
         matched_columns = []
@@ -749,7 +761,7 @@ def plot_ct_interacting_cell_scores(
             sample_key = adata.uns["sample_key"]
             for sample in adata.obs[sample_key].unique().tolist():
                 print(sample)
-                plot_ct_interaction(
+                plot_interaction(
                     adata[adata.obs[sample_key] == sample],
                     scores.loc[adata.obs[sample_key] == sample],
                     interaction,
@@ -765,7 +777,7 @@ def plot_ct_interacting_cell_scores(
                 plt.show()
                 plt.close()
         else:
-            plot_ct_interaction(
+            plot_interaction(
                 adata,
                 scores,
                 interaction,
@@ -795,48 +807,8 @@ def plot_interaction(
     colorbar,
     swap_y_axis,
 ):
-    """Plot interaction scores on spatial coordinates."""
-    if isinstance(adata.obsm[coords_obsm_key], pd.DataFrame):
-        coords = adata.obsm[coords_obsm_key].values
-    else:
-        coords = adata.obsm[coords_obsm_key]
-
-    ax = plt.subplot(111)
-    ax.set_aspect("equal", adjustable="box")
-    prettify_axis(ax, spatial=True)
-    if swap_y_axis:
-        plt.scatter(
-            coords[:, 0],
-            -coords[:, 1],
-            c=scores[interaction],
-            cmap=cmap,
-            s=s,
-            vmin=vmin,
-            vmax=vmax,
-        )
-    else:
-        plt.scatter(
-            coords[:, 0], coords[:, 1], c=scores[interaction], cmap=cmap, s=s, vmin=vmin, vmax=vmax
-        )
-    plt.title(interaction)
-    if colorbar:
-        plt.colorbar()
-
-
-def plot_ct_interaction(
-    adata,
-    scores,
-    interaction,
-    coords_obsm_key,
-    s,
-    vmin,
-    vmax,
-    figsize,
-    cmap,
-    colorbar,
-    swap_y_axis,
-):
-    """Plot cell-type interaction scores on spatial coordinates."""
+    """Plot interaction scores on spatial coordinates, on a new figure of ``figsize``."""
+    plt.figure(figsize=figsize)
     if isinstance(adata.obsm[coords_obsm_key], pd.DataFrame):
         coords = adata.obsm[coords_obsm_key].values
     else:
@@ -955,7 +927,8 @@ def plot_sig_mod_correlation(
         except AttributeError:
             pass
 
-    label = "Spearman R" if adata.uns["cor_method"] == "spearman" else "Pearson R"
+    cor_method = adata.uns.get("sig_mod_correlation_method", adata.uns.get("cor_method"))
+    label = "Spearman R" if cor_method == "spearman" else "Pearson R"
     min_aa.set_ylabel(label)
     min_aa.yaxis.set_label_position("left")
 
@@ -1069,7 +1042,8 @@ def plot_interaction_module_correlation(
         - ``uns['interaction_module_correlation_FDR']`` or
           ``uns['interaction_module_correlation_pvals']``: matching DataFrame of
           adjusted p-values or p-values
-        - ``uns['cor_method']``: correlation method, used to label the colorbar
+        - ``uns['interaction_module_correlation_method']``: correlation method, used to
+          label the colorbar
           (``"Spearman R"`` if ``"spearman"``, else ``"Pearson R"``)
     x_rotation : int, default 0
         Rotation (in degrees) of the x-axis (module) tick labels.
@@ -1188,7 +1162,10 @@ def plot_interaction_module_correlation(
         except AttributeError:
             pass
 
-    label = "Spearman R" if adata.uns["cor_method"] == "spearman" else "Pearson R"
+    cor_method = adata.uns.get(
+        "interaction_module_correlation_method", adata.uns.get("cor_method")
+    )
+    label = "Spearman R" if cor_method == "spearman" else "Pearson R"
     min_aa.set_ylabel(label)
     min_aa.yaxis.set_label_position("left")
 

@@ -1,4 +1,5 @@
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
@@ -80,8 +81,8 @@ def compute_local_autocorrelation(
     M: int | None = 1000,
     seed: int | None = 42,
     check_analytic_null: bool = False,
-    device: int | str | torch.device = "auto",
-    accelerator: str = "auto",
+    device: str | torch.device = "auto",
+    accelerator: str | None = None,
     verbose: bool = False,
 ):
     """
@@ -123,11 +124,11 @@ def compute_local_autocorrelation(
     check_analytic_null : bool, optional (default: False)
         Whether to evaluate Z-scores under an analytic null distribution using permutation
         Z-scores.
-    device : int, str, or torch.device, optional (default: "auto")
-        Device to use for computation. If `"auto"` or a device index, this is resolved with
-        :func:`scvi.model._utils.parse_device_args`.
-    accelerator : str, optional (default: "auto")
-        Accelerator type to use when resolving `device`.
+    device : str or torch.device, optional (default: "auto")
+        Device to use for computation. `"auto"` takes CUDA if available, then MPS, then the
+        CPU (:func:`scviva.utils.resolve_device`).
+    accelerator : str, optional
+        Deprecated and ignored; choose the device with `device`.
     verbose : bool, optional (default: False)
         Whether to print progress and status messages.
 
@@ -153,6 +154,12 @@ def compute_local_autocorrelation(
         except (RuntimeError, ValueError):
             pass
 
+    if accelerator is not None:
+        warnings.warn(
+            "`accelerator` is ignored and will be removed; choose the device with `device`.",
+            FutureWarning,
+            stacklevel=2,
+        )
     device = resolve_device(device)
 
     adata.uns["layer_key"] = layer_key

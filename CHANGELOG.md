@@ -7,12 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9]
+
 ### Fixed
 
-- `compute_knn_graph` / `compute_neighbors` with `neighborhood_radius` and an explicit
-  `algorithm` (`"ball_tree"`, `"kd_tree"`, `"brute"`) raised `TypeError: ... unexpected keyword
-  argument 'algorithm'` (`sklearn.neighbors.radius_neighbors_graph` has no such argument). The
-  radius graph now uses `NearestNeighbors(radius=..., algorithm=...)`; `"auto"` is unchanged.
+- Non-parametric `compute_interacting_cell_scores` ran out of GPU memory on real data: it held
+  four cells x gene pairs x `M` permutation-score tensors on the device (7 GiB each for the
+  ResolVI tutorial with `n_permutations=1000`) and copied them to
+  `uns["interacting_cell_results"]["np"]["gp"|"m"]["perm_cs_a"|"perm_cs_b"]`, which nothing read.
+  The permutation loop now keeps only the per-cell exceedance counts, so memory no longer grows
+  with `M`, and it runs two sparse products per permutation instead of four. The `perm_cs_a` /
+  `perm_cs_b` entries are no longer stored; scores, p-values and FDRs are unchanged. With
+  `check_analytic_null=True` the per-permutation Z and p-value arrays are held on the host.
 - Parametric `compute_interacting_cell_scores`: homomeric pairs (the same gene or complex on both
   sides) took the second moment of the whole graph (`Wtot2`) as their per-cell second moment, so
   their per-cell Z was about 0 and never significant (SD 0.01 on null data). They now use the
@@ -20,8 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   there, were not recognised as homomeric (SD 0.5). Homomeric complexes are also recognised
   regardless of gene order when the scores are halved. `compute_cell_communication` results are
   unchanged.
-
-## [0.1.9]
 
 ### Added
 
@@ -296,11 +300,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compute_cell_communication` and `compute_ct_cell_communication`. The default `model=None` of
   `compute_local_autocorrelation` raises a clear `ValueError` (it failed later before), and
   `umi_counts_obs_key` is read as float64 there as in cell-cell communication.
-- The restricted-library-size `UserWarning` is no longer emitted when the analysed genes are all
-  of `var_names`, and it points at the user's call instead of scviva internals.
-- `get_non_redundant_weights` could return a stale folded graph after `obsp["weights"]` was
-  edited in place (reordered values, moved rows). The cache now hashes the full content and returns
-  a read-only matrix.
 - `compute_knn_graph(sample_key=None)` and `HarremanAnalysis.setup(sample_key=None)` remove a
   `sample_key` left by an earlier call, which made every statistic center per sample. It is
   removed only once the new graph is built, so a call that raises keeps it with the graph it

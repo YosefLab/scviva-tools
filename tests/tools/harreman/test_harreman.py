@@ -6,7 +6,6 @@ import pytest
 import torch
 from anndata import AnnData
 
-import scviva.tools.harreman.hotspot.local_autocorrelation as local_autocorrelation
 from scviva.tools import HarremanAnalysis
 from scviva.tools.harreman.hotspot import group_modules_by_correlation
 from scviva.tools.harreman.preprocessing import read_h5ad, write_h5ad
@@ -110,34 +109,17 @@ def test_compute_local_autocorrelation(adata_with_graph):
     assert len(results) == adata_with_graph.n_vars
 
 
-def test_compute_local_autocorrelation_device_fallback(monkeypatch, adata_with_graph):
-    """Test that device resolution falls back to CPU when CUDA is unavailable."""
-    import scviva.tools.harreman.hotspot.local_autocorrelation as _la
-
-    resolved = []
-
-    def mock_resolve_device(device):
-        result = torch.device("cpu")
-        resolved.append(result)
-        return result
-
-    monkeypatch.setattr(_la, "resolve_device", mock_resolve_device)
-    _ha(adata_with_graph).hs.compute_local_autocorrelation(model="danb")
-    assert len(resolved) == 1
-    assert resolved[0] == torch.device("cpu")
-
-
-def test_compute_local_autocorrelation_accepts_torch_device_string(monkeypatch, adata_with_graph):
-    def parse_device_args(**kwargs):
-        raise AssertionError("Explicit PyTorch device strings should not be parsed")
-
-    monkeypatch.setattr(
-        local_autocorrelation, "parse_device_args", parse_device_args, raising=False
-    )
-
+def test_compute_local_autocorrelation_accepts_torch_device_string(adata_with_graph):
     _ha(adata_with_graph).hs.compute_local_autocorrelation(model="danb", device="cpu")
 
     assert "gene_autocorrelation_results" in adata_with_graph.uns
+
+
+def test_compute_local_autocorrelation_accelerator_is_deprecated(adata_with_graph):
+    with pytest.warns(FutureWarning, match="accelerator"):
+        _ha(adata_with_graph).hs.compute_local_autocorrelation(
+            model="danb", device="cpu", accelerator="gpu"
+        )
 
 
 @pytest.mark.parametrize("model", ["none", "normal", "bernoulli"])
@@ -278,7 +260,7 @@ def test_calculate_module_scores(adata_with_autocorrelation):
 
     adata = adata_with_autocorrelation
     _set_modules(adata)
-    _ha(adata).hs.calculate_module_scores()
+    _ha(adata).hs.calculate_module_scores(device="cpu")  # exact comparison below
     scores = adata.obsm["module_scores"]
     assert list(scores.columns) == ["Module 1", "Module 2"]
     assert scores.index.equals(adata.obs_names)
@@ -299,8 +281,11 @@ def test_calculate_super_module_scores_matches_per_call_smoothing(adata_with_aut
 
     adata = adata_with_autocorrelation
     _set_modules(adata)
-    _ha(adata).hs.calculate_module_scores()
-    _ha(adata).hs.calculate_super_module_scores(super_module_dict={1: [1, 2], 2: [2]})
+    # CPU on both sides: the scores are compared exactly with a CPU reference.
+    _ha(adata).hs.calculate_module_scores(device="cpu")
+    _ha(adata).hs.calculate_super_module_scores(
+        super_module_dict={1: [1, 2], 2: [2]}, device="cpu"
+    )
     sm_scores = adata.obsm["super_module_scores"]
     assert list(sm_scores.columns) == ["Module 1", "Module 2"]
     for sm, genes in [(1, adata.var_names[:12]), (2, adata.var_names[5:12])]:

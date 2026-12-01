@@ -270,18 +270,12 @@ def de_threshold(
     counts_ct: np.ndarray, counts_no_ct: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute differential-expression statistics for cell-type counts."""
-    stat = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").statistic
-            for i in range(counts_ct.shape[0])
-        ]
-    )
-    pval = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").pvalue
-            for i in range(counts_ct.shape[0])
-        ]
-    )
+    tests = [
+        mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater")
+        for i in range(counts_ct.shape[0])
+    ]
+    stat = np.array([t.statistic for t in tests])
+    pval = np.array([t.pvalue for t in tests])
     cd = cohens_d(counts_ct, counts_no_ct)
 
     return stat, pval, cd
