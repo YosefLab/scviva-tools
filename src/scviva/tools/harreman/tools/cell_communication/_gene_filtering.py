@@ -49,11 +49,11 @@ def apply_gene_filtering(
         If True, filters genes based on sparsity across all cells.
     threshold : float, optional (default: 0.2)
         Minimum fraction of cells in which the gene must be expressed.
-    autocorrelation_filt : str, optional (default: False)
+    autocorrelation_filt : bool, optional (default: False)
         If True, filters genes based on spatial autocorrelation significance.
-    expression_filt : str, optional (default: False)
+    expression_filt : bool, optional (default: False)
         If True, filters genes based on expression in each cell type.
-    de_filt : str, optional (default: False)
+    de_filt : bool, optional (default: False)
         If True, filters genes based on differential expression between each cell type and the
         rest.
     umi_counts_obs_key : str, optional
@@ -270,18 +270,12 @@ def de_threshold(
     counts_ct: np.ndarray, counts_no_ct: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute differential-expression statistics for cell-type counts."""
-    stat = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").statistic
-            for i in range(counts_ct.shape[0])
-        ]
-    )
-    pval = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").pvalue
-            for i in range(counts_ct.shape[0])
-        ]
-    )
+    tests = [
+        mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater")
+        for i in range(counts_ct.shape[0])
+    ]
+    stat = np.array([t.statistic for t in tests])
+    pval = np.array([t.pvalue for t in tests])
     cd = cohens_d(counts_ct, counts_no_ct)
 
     return stat, pval, cd
@@ -328,8 +322,8 @@ def compute_gene_pairs(
     Returns
     -------
     None
-        Results are stored in the following keys in `adata.uns`: `lcs`, `lc_zs`,
-        `lc_z_pvals`, and `lc_z_FDR`.
+        Results are stored in `adata.uns`: `gene_pairs`, `gene_pairs_per_metabolite` and, for
+        cell-type-specific analyses, `cell_type_pairs` and `gene_pairs_per_ct_pair`.
     """
     start = time.time()
     if verbose:
@@ -485,7 +479,6 @@ def compute_gene_pairs(
             ligand = ligand[0] if len(ligand) == 1 else ligand
             receptor = adata.uns["receptor"].loc[metabolite].dropna().tolist()
             receptor = receptor[0] if len(receptor) == 1 else receptor
-            # if len(ligand) == 0 or len(receptor) == 0:
             if not ligand or not receptor:
                 continue
             all_pairs = (
@@ -545,11 +538,16 @@ def compute_gene_pairs(
                             gene_pairs_per_ct_pair.setdefault((ct1, ct2), []).append((var1, var2))
 
     # Save results
-    adata.uns.setdefault("gene_pairs", gene_pairs)
+    # Assigned, not `setdefault`: a second call (other filters, database or cell-type pairs)
+    # must not keep the pairs of the first.
+    adata.uns["gene_pairs"] = gene_pairs
     if ct_specific:
-        adata.uns.setdefault("cell_type_pairs", ct_pairs)
-        adata.uns.setdefault("gene_pairs_per_ct_pair", gene_pairs_per_ct_pair)
-    adata.uns.setdefault("gene_pairs_per_metabolite", gene_pairs_per_metabolite)
+        adata.uns["cell_type_pairs"] = ct_pairs
+        adata.uns["gene_pairs_per_ct_pair"] = gene_pairs_per_ct_pair
+    else:
+        adata.uns.pop("cell_type_pairs", None)
+        adata.uns.pop("gene_pairs_per_ct_pair", None)
+    adata.uns["gene_pairs_per_metabolite"] = gene_pairs_per_metabolite
 
     if verbose:
         print("Finished computing gene pairs in %.3f seconds" % (time.time() - start))

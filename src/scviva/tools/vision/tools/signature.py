@@ -55,9 +55,8 @@ def _rank_cols(X: np.ndarray) -> np.ndarray:
     layout): each thread gets a contiguous row, so reads are cache-friendly.
     Falls back to scipy column-by-column when numba is unavailable.
 
-    Ties receive ordinal ranks (not average) on the numba path; for
-    continuous float scores the practical difference from average-rank ties
-    is negligible (<1 rank unit, ~0.003% of n_cells).
+    Ties receive the average of their ranks (``ties.method="average"`` of R VISION's
+    ``colRanks``), on the values cast to float32.
 
     Parameters
     ----------
@@ -104,8 +103,16 @@ def _build_rank_cols_numba():
             for i in nb.prange(m):
                 row = X[i, :].copy()  # contiguous read in C-order
                 order = np.argsort(row)
-                for k in range(n):
-                    out[i, order[k]] = float(k + 1)
+                k = 0
+                while k < n:
+                    # a run of tied values takes the average of its ranks k+1 .. end
+                    end = k + 1
+                    while end < n and row[order[end]] == row[order[k]]:
+                        end += 1
+                    rank = 0.5 * (k + 1 + end)
+                    for j in range(k, end):
+                        out[i, order[j]] = rank
+                    k = end
             return out
 
         return _impl
@@ -312,7 +319,7 @@ def _batch_sig_eval_norm(
     ----------
     norm_data : NormData
         Lazy normalisation container produced by
-        :func:`~._normalization.get_normalized_copy_sparse`.
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse`.
     sig_matrix : array-like of shape (n_genes, n_sigs)
         Signature weight matrix (+1 up, -1 down, 0 absent).
     device : str, optional
@@ -1125,8 +1132,8 @@ def compute_signatures_anndata(
 
     For sparse expression matrices the computation is performed entirely
     without densifying the n_cells x n_genes matrix.  A
-    :class:`~._normalization.NormData` object is built from the expression
-    data and :func:`_batch_sig_eval_norm` is called, selecting
+    :class:`~scviva.tools.vision.preprocessing.normalization.NormData` object is built from the
+    expression data and :func:`_batch_sig_eval_norm` is called, selecting
     CUDA -> MPS -> scipy automatically.
 
     For dense inputs the existing VISION z-score formula is retained.
@@ -1147,8 +1154,8 @@ def compute_signatures_anndata(
         read from the DataFrame index (if applicable) or auto-generated.
     sig_norm_method : str, optional
         Normalisation method passed to
-        :func:`~._normalization.get_normalized_copy_sparse` for the sparse
-        path.  Matches R VISION's ``sig_norm_method`` parameter; default
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse` for
+        the sparse path.  Matches R VISION's ``sig_norm_method`` parameter; default
         ``"znorm_columns"`` (z-normalise each cell across genes).
     device : str, optional
         Compute device for :func:`_batch_sig_eval_norm`; ``"auto"`` by

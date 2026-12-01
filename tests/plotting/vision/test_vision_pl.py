@@ -41,13 +41,6 @@ def adata_with_vision_results():
         {"c_prime": [0.5], "fdr": [0.04]}, index=["some_obs_col"]
     )
 
-    var_name = "group"
-    adata.uns[f"one_vs_all_signatures_{var_name}_scores"] = pd.DataFrame(
-        rng.normal(size=(n_sigs, 2)), index=sig_cols, columns=["g0", "g1"]
-    )
-    adata.uns[f"one_vs_all_signatures_{var_name}_padj"] = pd.DataFrame(
-        [[0.01, 0.6], [0.7, 0.02]], index=sig_cols, columns=["g0", "g1"]
-    )
     return adata
 
 
@@ -90,10 +83,44 @@ def test_plot_vision_autocorrelation_rejects_invalid_type(adata_with_vision_resu
         plot_vision_autocorrelation(adata_with_vision_results, type="bogus")
 
 
-def test_plot_vision_de_results_runs_without_error(adata_with_vision_results, monkeypatch):
+def test_plot_vision_de_results_reads_the_computed_tables(monkeypatch):
+    """The plot reads what ``compute_differential_expression`` writes."""
+    from scviva.tools.vision import VisionAnalysis
+
+    rng = np.random.default_rng(0)
+    n_obs, n_vars = 120, 30
+    obs = pd.DataFrame(
+        {
+            "group": pd.Categorical(np.tile(["g0", "g1", "g2"], n_obs // 3)),
+            "depth": rng.random(n_obs),
+        },
+        index=[f"cell{i}" for i in range(n_obs)],
+    )
+    adata = AnnData(
+        X=rng.poisson(2.0, size=(n_obs, n_vars)).astype(np.float32),
+        obs=obs,
+        var=pd.DataFrame(index=[f"gene{i}" for i in range(n_vars)]),
+    )
+    adata.obsm["X_pca"] = rng.normal(size=(n_obs, 5)).astype(np.float32)
+    va = VisionAnalysis(adata)
+    va.load_signatures(
+        dicts=[{"SIG_A": list(adata.var_names[:10]), "SIG_B": list(adata.var_names[10:20])}]
+    )
+    va.setup(compute_neighbors_on_key="X_pca", num_neighbors=15, exact_knn=True)
+    va.compute_signatures(device="cpu")
+    va.compute_differential_expression()
+
     monkeypatch.setattr(plt, "show", lambda: None)
-    plot_vision_de_results(adata_with_vision_results, type="signatures", var="group")
+    for type_, rows in (("signatures", {"SIG_A", "SIG_B"}), ("observations", {"depth"})):
+        plt.close("all")
+        plot_vision_de_results(adata, type=type_, var="group")
+        heatmap = plt.gcf().axes[0]
+        assert {t.get_text() for t in heatmap.get_yticklabels()} == rows
+        assert [t.get_text() for t in heatmap.get_xticklabels()] == ["g0", "g1", "g2"]
     plt.close("all")
+
+    with pytest.raises(KeyError, match="compute_differential_expression"):
+        plot_vision_de_results(adata, type="signatures", var="not_a_column")
 
 
 def test_plot_vision_de_results_requires_var(adata_with_vision_results):

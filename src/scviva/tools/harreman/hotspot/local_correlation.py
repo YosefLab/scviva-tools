@@ -79,7 +79,9 @@ def compute_local_correlation(
     -------
     None
         Results are stored in the following keys in `adata.uns`: `lcs`, `lc_zs`,
-        `lc_z_pvals`, and `lc_z_FDR`.
+        `lc_z_pvals`, and `lc_z_FDR`; with `permutation_test=True` also `lc_perm_pvals` and
+        `lc_perm_pvals_sym`, and with `check_analytic_null=True` `analytic_null_lc_zs_perm` and
+        `analytic_null_lc_pvals_perm`.
     """
     start = time.time()
 

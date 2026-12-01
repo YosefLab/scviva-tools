@@ -243,6 +243,8 @@ object's AnnData.
    pl.harreman.plot_interacting_cell_scores
    pl.harreman.plot_ct_interacting_cell_scores
    pl.harreman.plot_interaction_module_correlation
+   pl.harreman.plot_sig_mod_correlation
+   pl.harreman.plot_sig_mod_enrichment
    pl.vision.plot_vision_autocorrelation
    pl.vision.plot_vision_de_results
    pl.vision.plot_signature_for_selection

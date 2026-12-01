@@ -90,18 +90,6 @@ def test_compute_signature_scores_restores_signature_varm_key(monkeypatch):
     assert list(adata.obsm["vision_signatures"].columns) == ["sig0", "sig1"]
 
 
-def test_setup_reuses_existing_weights_when_pca_is_present():
-    adata = _make_adata()
-    rng = np.random.default_rng(1)
-    adata.obsm["X_pca"] = rng.normal(size=(adata.n_obs, 3))
-    original_weights = _row_normalized_complete_graph(adata.n_obs)
-    adata.obsp["weights"] = original_weights.copy()
-
-    VisionAnalysis(adata).setup(exact_knn=True)
-
-    np.testing.assert_allclose(adata.obsp["weights"].toarray(), original_weights.toarray())
-
-
 def test_infer_obs_columns_ignores_plain_identifier_strings():
     obs = pd.DataFrame(
         {
@@ -501,24 +489,77 @@ def test_vision_tl_accessor_delegates_to_underlying_functions(monkeypatch):
     monkeypatch.setattr(vision_diffexp, "rank_genes_groups", _recorder("rank_genes_groups"))
 
     va.tl.compute_knn_weights(K=5)
-    va.tl.compute_plasticity_scores(tree="newick")
-    va.tl.cluster_cells_tree(tree="newick")
+    va.tl.compute_plasticity_scores(newick="newick")
+    va.tl.cluster_cells_tree(newick="newick")
     va.tl.apply_micro_clustering(cells_per_partition=10)
     va.tl.pool_matrix()
     va.tl.pool_metadata()
-    va.tl.generate_projections(methods=["tSNE30"])
+    va.tl.generate_projections(projection_methods=["tSNE30"])
     va.tl.rank_genes_groups(groupby="condition")
 
     assert calls["compute_knn_weights"] == (adata, {"K": 5})
-    assert calls["compute_plasticity_scores"] == (adata, {"tree": "newick"})
-    assert calls["cluster_cells_tree"] == (adata, {"tree": "newick"})
+    assert calls["compute_plasticity_scores"] == (adata, {"newick": "newick"})
+    assert calls["cluster_cells_tree"] == (adata, {"newick": "newick"})
     assert calls["apply_micro_clustering"] == (adata, {"cells_per_partition": 10})
     assert calls["pool_matrix"] == (adata, {})
     assert calls["pool_metadata"] == (adata, {})
-    assert calls["generate_projections"] == (adata, {"methods": ["tSNE30"]})
+    assert calls["generate_projections"] == (adata, {"projection_methods": ["tSNE30"]})
     assert calls["rank_genes_groups"] == (adata, {"groupby": "condition"})
 
     # An explicit adata argument should override the session's own adata.
     other_adata = _make_adata()
     va.tl.compute_knn_weights(other_adata, K=3)
     assert calls["compute_knn_weights"] == (other_adata, {"K": 3})
+
+
+def test_cluster_neighbors_are_read_from_the_weight_graph(monkeypatch):
+    """setup() searches the neighbors once: clustering reads the nearest ones off the weights."""
+    rng = np.random.default_rng(0)
+    latent = rng.normal(size=(400, 5))
+    weights = vision_knn.compute_knn_weights(latent, K=20, exact=True)
+    expected, _ = vision_knn.find_knn(latent, 7, exact=True)
+    np.testing.assert_array_equal(vision_knn.nearest_neighbors_from_weights(weights, 7), expected)
+    assert vision_knn.nearest_neighbors_from_weights(weights, 21) is None
+
+    adata = _make_adata(n_obs=400)
+    adata.obsm["X_pca"] = latent
+    searches = []
+    find_knn = vision_knn.find_knn
+    monkeypatch.setattr(
+        vision_knn,
+        "find_knn",
+        lambda *args, **kwargs: searches.append(1) or find_knn(*args, **kwargs),
+    )
+    VisionAnalysis(adata).setup(compute_neighbors_on_key="X_pca", exact_knn=True)
+    assert len(searches) == 1
+    assert adata.obs[CLUSTERS_OBS_KEY].nunique() > 1
+
+
+def test_find_knn_is_exact_in_low_dimensions(monkeypatch):
+    """Up to 3 dimensions the tree search is used even with exact=False (it is faster)."""
+    import pynndescent
+
+    def no_approximate_search(*args, **kwargs):
+        raise AssertionError("pynndescent used for low-dimensional data")
+
+    monkeypatch.setattr(pynndescent, "NNDescent", no_approximate_search)
+    coords = np.random.default_rng(0).random((200, 2))
+    idx, dist = vision_knn.find_knn(coords, 5, exact=False)
+    expected_idx, expected_dist = vision_knn.find_knn(coords, 5, exact=True)
+    np.testing.assert_array_equal(idx, expected_idx)
+    np.testing.assert_array_equal(dist, expected_dist)
+    with pytest.raises(AssertionError, match="pynndescent"):
+        vision_knn.find_knn(np.random.default_rng(0).random((200, 4)), 5, exact=False)
+
+
+def test_rank_cols_averages_ties():
+    """Signature scores are ranked as R VISION's colRanks(ties.method="average")."""
+    from scipy.stats import rankdata
+
+    rng = np.random.default_rng(0)
+    scores = rng.integers(0, 6, size=(300, 4)).astype(float)  # heavily tied
+    scores[:, 3] = rng.normal(size=300)  # no ties
+    ranked = vision_signature._rank_cols(scores)
+    assert ranked.shape == (4, 300)
+    for j in range(4):
+        np.testing.assert_array_equal(ranked[j], rankdata(scores[:, j], method="average"))

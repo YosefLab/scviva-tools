@@ -15,6 +15,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
     warn_restricted_num_umi,
+    warn_unstandardized_none_model,
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
@@ -147,6 +148,23 @@ def _homomeric_mask(gene_pairs, device) -> torch.Tensor:
     )
 
 
+def _csr_weights(weights, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """The weights and their transpose as torch CSR tensors of the statistics dtype."""
+    # Imported here: hotspot imports harreman.tools (knn), so a module-level import is circular.
+    from scviva.tools.harreman.hotspot.local_autocorrelation import _to_torch_csr
+
+    weights = weights.tocsr()
+    dtype = stats_dtype(device)
+    return _to_torch_csr(weights, dtype, device), _to_torch_csr(weights.T.tocsr(), dtype, device)
+
+
+def _spmm(weights, dense):
+    """Sparse x dense product (split over columns when too large for the CPU kernel)."""
+    from scviva.tools.harreman.hotspot.local_autocorrelation import _spmm as spmm
+
+    return spmm(weights, dense)
+
+
 def _standardize(adata, counts, model, num_umi, sample_specific):
     """Standardize ``counts`` (rows x cells) with the expression ``model``, in place.
 
@@ -237,7 +255,7 @@ def compute_cell_communication(
     layer_key_np_test: Literal["use_raw"] | str | None = None,
     model: str = None,
     center_counts_for_np_test: bool | None = False,
-    subset_gene_pairs: str | None = None,
+    subset_gene_pairs: list | None = None,
     M: int | None = 1000,
     seed: int | None = 42,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None = "both",
@@ -274,7 +292,7 @@ def compute_cell_communication(
     subset_gene_pairs : list, optional
         If provided, restricts the analysis to this subset of gene pairs.
     M : int, optional (default: 1000)
-        Number of permutations to use if `permutation_test` is True.
+        Number of permutations of the non-parametric test.
     seed : int, optional (default: 42)
         Random seed for permutation reproducibility.
     test : {'parametric', 'non-parametric', 'both'}, optional (default: 'both')
@@ -400,7 +418,7 @@ def run_cell_communication_analysis(
     layer_key_np_test: Literal["use_raw"] | str | None,
     model: str | None,
     center_counts_for_np_test: bool | None,
-    subset_gene_pairs: str | None,
+    subset_gene_pairs: list | None,
     M: int | None,
     seed: int | None,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None,
@@ -431,18 +449,13 @@ def run_cell_communication_analysis(
     adata.uns["gene_pairs_ind"] = gene_pairs_ind
 
     # Compute weights
-    weights = get_non_redundant_weights(adata).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=stats_dtype(device), device=device),
-        torch.Size(weights.shape),
-        device=device,
-    )
+    # CSR, with the transpose built once: the CPU products are several times faster than COO.
+    weights, weights_t = _csr_weights(get_non_redundant_weights(adata), device)
 
     # Compute node degree
-    row_degrees = torch.sparse.sum(weights, dim=1).to_dense()
-    col_degrees = torch.sparse.sum(weights, dim=0).to_dense()
-    D = row_degrees + col_degrees
+    # row sums + column sums
+    ones = torch.ones((weights.shape[0], 1), dtype=weights.dtype, device=device)
+    D = (_spmm(weights, ones) + _spmm(weights_t, ones))[:, 0]
 
     adata.uns["D"] = D.cpu().numpy()
 
@@ -457,7 +470,7 @@ def run_cell_communication_analysis(
 
         adata.uns["ccc_results"]["p"] = {"gp": {}, "m": {}}
 
-        Wtot2 = torch.tensor((weights.data**2).sum(), dtype=stats_dtype(device), device=device)
+        Wtot2 = (weights.values() ** 2).sum()
 
         # Load counts
         counts = counts_from_anndata_for_genes(
@@ -465,6 +478,7 @@ def run_cell_communication_analysis(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_cell_communication")
 
         counts_1, counts_2 = _pair_counts(counts, gene_pairs_ind, mean)
 
@@ -473,8 +487,8 @@ def run_cell_communication_analysis(
         counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
-        WX2t = torch.sparse.mm(weights, counts_2.T)
-        WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
+        WX2t = _spmm(weights, counts_2.T)
+        WtX2t = _spmm(weights_t, counts_2.T)
         cs_gp = (counts_1.T * WX2t).sum(0) + (counts_1.T * WtX2t).sum(0)
         same_gene_mask = _homomeric_mask(gene_pairs, device)
         cs_gp[same_gene_mask] = cs_gp[same_gene_mask] / 2
@@ -485,8 +499,8 @@ def run_cell_communication_analysis(
         adata.uns["ccc_results"]["p"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         # Compute second moments
-        WX1t = torch.sparse.mm(weights, counts_1.T)
-        WtX1t = torch.sparse.mm(weights.transpose(0, 1), counts_1.T)
+        WX1t = _spmm(weights, counts_1.T)
+        WtX1t = _spmm(weights_t, counts_1.T)
         eg2_a = (WX1t + WtX1t).pow(2).sum(dim=0)
         eg2_b = (WX2t + WtX2t).pow(2).sum(dim=0)
         eg2s_gp = (eg2_a, eg2_b)
@@ -552,6 +566,13 @@ def run_cell_communication_analysis(
         n_cells = counts_1.shape[1]
         same_gene_mask = _homomeric_mask(gene_pairs, device)
 
+        # W @ counts_2 of the observed data: the observed scores, and the permutations of
+        # counts_1 (which leave it unchanged).
+        c1_t = counts_1.T.contiguous()
+        c2_t = counts_2.T.contiguous()
+        WX2t_obs = _spmm(weights, c2_t)
+        WtX2t_obs = _spmm(weights_t, c2_t)
+
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
         if center_counts_for_np_test and test == "both" and layer_key_np_test == layer_key_p_test:
@@ -562,58 +583,51 @@ def run_cell_communication_analysis(
                 adata.uns["ccc_results"]["p"]["m"]["cs"]
             )
         else:
-            WX2t = torch.sparse.mm(weights, counts_2.T)
-            WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
-            cs_gp = (counts_1.T * WX2t).sum(0) + (counts_1.T * WtX2t).sum(0)
+            cs_gp = (c1_t * WX2t_obs).sum(0) + (c1_t * WtX2t_obs).sum(0)
             cs_gp[same_gene_mask] = cs_gp[same_gene_mask] / 2
             adata.uns["ccc_results"]["np"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
             cs_m = compute_metabolite_cs(cs_gp, gene_pair_dict, interacting_cell_scores=False)
             adata.uns["ccc_results"]["np"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
-        perm_cs_gp_a = torch.zeros(
-            (counts_1.shape[0], M), dtype=stats_dtype(device), device=device
-        )
-        perm_cs_gp_b = torch.zeros_like(perm_cs_gp_a)
-        perm_cs_m_a = torch.zeros(
-            (len(gene_pair_dict), M), dtype=stats_dtype(device), device=device
-        )
-        perm_cs_m_b = torch.zeros_like(perm_cs_m_a)
+        # Only the exceedance counts are kept, not the per-permutation scores.
+        x_gp_a = torch.zeros(cs_gp.shape, dtype=torch.long, device=device)
+        x_gp_b = torch.zeros_like(x_gp_a)
+        x_m_a = torch.zeros(cs_m.shape, dtype=torch.long, device=device)
+        x_m_b = torch.zeros_like(x_m_a)
 
         if check_analytic_null:
-            gp_zs_perm_array = torch.zeros_like(perm_cs_gp_a)
-            gp_pvals_perm_array = torch.zeros_like(perm_cs_gp_a)
-            m_zs_perm_array = torch.zeros_like(perm_cs_m_a)
-            m_pvals_perm_array = torch.zeros_like(perm_cs_m_a)
+            gp_zs_perm_array = torch.zeros(
+                (counts_1.shape[0], M), dtype=stats_dtype(device), device=device
+            )
+            gp_pvals_perm_array = torch.zeros_like(gp_zs_perm_array)
+            m_zs_perm_array = torch.zeros(
+                (len(gene_pair_dict), M), dtype=stats_dtype(device), device=device
+            )
+            m_pvals_perm_array = torch.zeros_like(m_zs_perm_array)
 
         torch.manual_seed(seed)
         for i in tqdm(range(M), desc="Permutation test"):
             idx = torch.randperm(n_cells, device=device)
+            c1_perm_t = c1_t[idx]
+            c2_perm_t = c2_t[idx]
 
-            c1_perm_a = counts_1.clone()
-            c2_perm_a = counts_2[:, idx]
-            c1_perm_a[same_gene_mask] = counts_1[same_gene_mask, :][:, idx]
-
-            WX2t_a = torch.sparse.mm(weights, c2_perm_a.T)
-            WtX2t_a = torch.sparse.mm(weights.transpose(0, 1), c2_perm_a.T)
-            cs_a = (c1_perm_a.T * WX2t_a).sum(0) + (c1_perm_a.T * WtX2t_a).sum(0)
+            # (a) counts_2 permuted; homomeric pairs permute both sides together.
+            c1_a_t = torch.where(same_gene_mask, c1_perm_t, c1_t)
+            WX2t_a = _spmm(weights, c2_perm_t)
+            WtX2t_a = _spmm(weights_t, c2_perm_t)
+            cs_a = (c1_a_t * WX2t_a).sum(0) + (c1_a_t * WtX2t_a).sum(0)
             cs_a[same_gene_mask] = cs_a[same_gene_mask] / 2
-            perm_cs_gp_a[:, i] = cs_a
-
             cs_m_a = compute_metabolite_cs(cs_a, gene_pair_dict, interacting_cell_scores=False)
-            perm_cs_m_a[:, i] = cs_m_a
 
-            c2_perm_b = counts_2.clone()
-            c1_perm_b = counts_1[:, idx]
-            c2_perm_b[same_gene_mask] = counts_2[same_gene_mask, :][:, idx]
-
-            WX2t_b = torch.sparse.mm(weights, c2_perm_b.T)
-            WtX2t_b = torch.sparse.mm(weights.transpose(0, 1), c2_perm_b.T)
-            cs_b = (c1_perm_b.T * WX2t_b).sum(0) + (c1_perm_b.T * WtX2t_b).sum(0)
-            cs_b[same_gene_mask] = cs_b[same_gene_mask] / 2
-            perm_cs_gp_b[:, i] = cs_b
-
+            # (b) counts_1 permuted; for homomeric pairs this is the same draw as (a).
+            cs_b = (c1_perm_t * WX2t_obs).sum(0) + (c1_perm_t * WtX2t_obs).sum(0)
+            cs_b[same_gene_mask] = cs_a[same_gene_mask]
             cs_m_b = compute_metabolite_cs(cs_b, gene_pair_dict, interacting_cell_scores=False)
-            perm_cs_m_b[:, i] = cs_m_b
+
+            x_gp_a += cs_a > cs_gp
+            x_gp_b += cs_b > cs_gp
+            x_m_a += cs_m_a > cs_m
+            x_m_b += cs_m_b > cs_m
 
             if check_analytic_null:
                 Z_gp_perm, Z_m_perm = compute_p_results(
@@ -627,16 +641,6 @@ def run_cell_communication_analysis(
                 m_pvals_perm_array[:, i] = torch.tensor(
                     norm.sf(Z_m_perm.cpu().numpy()), dtype=stats_dtype(device), device=device
                 )
-
-        adata.uns["ccc_results"]["np"]["gp"]["perm_cs_a"] = perm_cs_gp_a.detach().cpu().numpy()
-        adata.uns["ccc_results"]["np"]["gp"]["perm_cs_b"] = perm_cs_gp_b.detach().cpu().numpy()
-        adata.uns["ccc_results"]["np"]["m"]["perm_cs_a"] = perm_cs_m_a.detach().cpu().numpy()
-        adata.uns["ccc_results"]["np"]["m"]["perm_cs_b"] = perm_cs_m_b.detach().cpu().numpy()
-
-        x_gp_a = (perm_cs_gp_a > cs_gp[:, None]).sum(dim=1)
-        x_gp_b = (perm_cs_gp_b > cs_gp[:, None]).sum(dim=1)
-        x_m_a = (perm_cs_m_a > cs_m[:, None]).sum(dim=1)
-        x_m_b = (perm_cs_m_b > cs_m[:, None]).sum(dim=1)
 
         pvals_gp_a = (x_gp_a + 1).float() / (M + 1)
         pvals_gp_b = (x_gp_b + 1).float() / (M + 1)
@@ -663,8 +667,8 @@ def run_cell_communication_analysis(
                 "m_pvals_perm": m_pvals_perm_array.detach().cpu().numpy(),
             }
 
-    if verbose:
-        print("Non-parametric test finished.")
+        if verbose:
+            print("Non-parametric test finished.")
 
     return
 
@@ -747,7 +751,7 @@ def select_significant_interactions(
 
 
 def compute_interacting_cell_scores(
-    adata: str | AnnData,
+    adata: AnnData,
     center_counts_for_np_test: bool | None = None,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None = "both",
     restrict_significance: Literal["gene pairs"]
@@ -949,13 +953,8 @@ def compute_interacting_cell_scores(
     cells = adata.obs_names if not use_raw else adata.raw.obs_names
 
     # Compute weights
-    weights = get_non_redundant_weights(adata).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=stats_dtype(device), device=device),
-        torch.Size(weights.shape),
-        device=device,
-    )
+    # CSR, with the transpose built once: the CPU products are several times faster than COO.
+    weights, weights_t = _csr_weights(get_non_redundant_weights(adata), device)
 
     gene_pair_dict = _gene_pair_dict(metabolite_gene_pair_df, gene_pairs_sig)
     metabolites = list(gene_pair_dict.keys())
@@ -974,7 +973,7 @@ def compute_interacting_cell_scores(
 
         adata.uns["interacting_cell_results"]["p"] = {"gp": {}, "m": {}}
 
-        Wtot2 = torch.tensor((weights.data**2).sum(), dtype=stats_dtype(device), device=device)
+        Wtot2 = (weights.values() ** 2).sum()
 
         # Load counts
         counts = counts_from_anndata_for_genes(
@@ -982,6 +981,7 @@ def compute_interacting_cell_scores(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_interacting_cell_scores")
 
         counts_1, counts_2 = _pair_counts(counts, gene_pairs_sig_ind, mean)
 
@@ -989,8 +989,8 @@ def compute_interacting_cell_scores(
         counts_2 = _standardize(adata, counts_2, model, num_umi, sample_specific)
 
         # Compute CCC scores
-        WX2t = torch.sparse.mm(weights, counts_2.T)
-        WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
+        WX2t = _spmm(weights, counts_2.T)
+        WtX2t = _spmm(weights_t, counts_2.T)
         cs_gp = (counts_1.T * WX2t) + (counts_1.T * WtX2t)
         same_gene_mask = _homomeric_mask(gene_pairs_sig, device)
         cs_gp[:, same_gene_mask] = cs_gp[:, same_gene_mask] / 2
@@ -1002,8 +1002,8 @@ def compute_interacting_cell_scores(
 
         if compute_significance in ["parametric", "both"]:
             # Compute second moments
-            WX1t = torch.sparse.mm(weights, counts_1.T)
-            WtX1t = torch.sparse.mm(weights.transpose(0, 1), counts_1.T)
+            WX1t = _spmm(weights, counts_1.T)
+            WtX1t = _spmm(weights_t, counts_1.T)
             eg2_a = (WX1t + WtX1t).pow(2)
             eg2_b = (WX2t + WtX2t).pow(2)
             eg2s_gp = (eg2_a, eg2_b)
@@ -1080,6 +1080,13 @@ def compute_interacting_cell_scores(
         n_cells = counts_1.shape[1]
         same_gene_mask = _homomeric_mask(gene_pairs_sig, device)
 
+        # W @ counts_2 of the observed data: the observed scores, and the permutations of
+        # counts_1 (which leave it unchanged).
+        c1_t = counts_1.T.contiguous()
+        c2_t = counts_2.T.contiguous()
+        WX2t_obs = _spmm(weights, c2_t)
+        WtX2t_obs = _spmm(weights_t, c2_t)
+
         # The centered parametric scores are the observed non-parametric scores only when
         # both tests read the same layer; otherwise score the non-parametric layer.
         if center_counts_for_np_test and test == "both" and layer_key_np_test == layer_key_p_test:
@@ -1090,59 +1097,51 @@ def compute_interacting_cell_scores(
                 adata.uns["interacting_cell_results"]["p"]["m"]["cs"]
             )
         else:
-            WX2t = torch.sparse.mm(weights, counts_2.T)
-            WtX2t = torch.sparse.mm(weights.transpose(0, 1), counts_2.T)
-            cs_gp = (counts_1.T * WX2t) + (counts_1.T * WtX2t)
+            cs_gp = (c1_t * WX2t_obs) + (c1_t * WtX2t_obs)
             cs_gp[:, same_gene_mask] = cs_gp[:, same_gene_mask] / 2
             adata.uns["interacting_cell_results"]["np"]["gp"]["cs"] = cs_gp.detach().cpu().numpy()
             cs_m = compute_metabolite_cs(cs_gp, gene_pair_dict, interacting_cell_scores=True)
             adata.uns["interacting_cell_results"]["np"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
         if compute_significance in ["non-parametric", "both"]:
-            perm_cs_gp_a = torch.zeros(
-                (n_cells, counts_1.shape[0], M), dtype=stats_dtype(device), device=device
-            )
-            perm_cs_gp_b = torch.zeros_like(perm_cs_gp_a)
-            perm_cs_m_a = torch.zeros(
-                (n_cells, len(gene_pair_dict), M), dtype=stats_dtype(device), device=device
-            )
-            perm_cs_m_b = torch.zeros_like(perm_cs_m_a)
+            # Only the exceedance counts are kept: the per-permutation scores are
+            # (cells x pairs x M), several GiB each at tutorial scale, and nothing reads them.
+            x_gp_a = torch.zeros(cs_gp.shape, dtype=torch.long, device=device)
+            x_gp_b = torch.zeros_like(x_gp_a)
+            x_m_a = torch.zeros(cs_m.shape, dtype=torch.long, device=device)
+            x_m_b = torch.zeros_like(x_m_a)
 
             if check_analytic_null:
-                gp_zs_perm_array = torch.zeros_like(perm_cs_gp_a)
-                gp_pvals_perm_array = torch.zeros_like(perm_cs_gp_a)
-                m_zs_perm_array = torch.zeros_like(perm_cs_m_a)
-                m_pvals_perm_array = torch.zeros_like(perm_cs_m_a)
+                # Opt-in diagnostics of the same (cells x pairs x M) size: kept on the host.
+                np_dtype = torch.empty(0, dtype=stats_dtype(device)).numpy().dtype
+                gp_zs_perm_array = np.zeros((*cs_gp.shape, M), dtype=np_dtype)
+                gp_pvals_perm_array = np.zeros_like(gp_zs_perm_array)
+                m_zs_perm_array = np.zeros((*cs_m.shape, M), dtype=np_dtype)
+                m_pvals_perm_array = np.zeros_like(m_zs_perm_array)
 
             torch.manual_seed(seed)
             for i in tqdm(range(M), desc="Permutation test"):
                 idx = torch.randperm(n_cells, device=device)
+                c1_perm_t = c1_t[idx]
+                c2_perm_t = c2_t[idx]
 
-                c1_perm_a = counts_1.clone()
-                c2_perm_a = counts_2[:, idx]
-                c1_perm_a[same_gene_mask] = counts_1[same_gene_mask, :][:, idx]
-
-                WX2t_a = torch.sparse.mm(weights, c2_perm_a.T)
-                WtX2t_a = torch.sparse.mm(weights.transpose(0, 1), c2_perm_a.T)
-                cs_a = (c1_perm_a.T * WX2t_a) + (c1_perm_a.T * WtX2t_a)
+                # (a) counts_2 permuted; homomeric pairs permute both sides together.
+                c1_a_t = torch.where(same_gene_mask, c1_perm_t, c1_t)
+                WX2t_a = _spmm(weights, c2_perm_t)
+                WtX2t_a = _spmm(weights_t, c2_perm_t)
+                cs_a = (c1_a_t * WX2t_a) + (c1_a_t * WtX2t_a)
                 cs_a[:, same_gene_mask] = cs_a[:, same_gene_mask] / 2
-                perm_cs_gp_a[:, :, i] = cs_a
-
                 cs_m_a = compute_metabolite_cs(cs_a, gene_pair_dict, interacting_cell_scores=True)
-                perm_cs_m_a[:, :, i] = cs_m_a
 
-                c2_perm_b = counts_2.clone()
-                c1_perm_b = counts_1[:, idx]
-                c2_perm_b[same_gene_mask] = counts_2[same_gene_mask, :][:, idx]
-
-                WX2t_b = torch.sparse.mm(weights, c2_perm_b.T)
-                WtX2t_b = torch.sparse.mm(weights.transpose(0, 1), c2_perm_b.T)
-                cs_b = (c1_perm_b.T * WX2t_b) + (c1_perm_b.T * WtX2t_b)
-                cs_b[:, same_gene_mask] = cs_b[:, same_gene_mask] / 2
-                perm_cs_gp_b[:, :, i] = cs_b
-
+                # (b) counts_1 permuted; for homomeric pairs this is the same draw as (a).
+                cs_b = (c1_perm_t * WX2t_obs) + (c1_perm_t * WtX2t_obs)
+                cs_b[:, same_gene_mask] = cs_a[:, same_gene_mask]
                 cs_m_b = compute_metabolite_cs(cs_b, gene_pair_dict, interacting_cell_scores=True)
-                perm_cs_m_b[:, :, i] = cs_m_b
+
+                x_gp_a += cs_a > cs_gp
+                x_gp_b += cs_b > cs_gp
+                x_m_a += cs_m_a > cs_m
+                x_m_b += cs_m_b > cs_m
 
                 if check_analytic_null:
                     # per-cell scores and second moments: the interacting-cell variant
@@ -1155,32 +1154,10 @@ def compute_interacting_cell_scores(
                         gene_pair_dict,
                         interacting_cell_scores=True,
                     )
-                    gp_zs_perm_array[:, :, i] = Z_gp_perm
-                    gp_pvals_perm_array[:, :, i] = torch.tensor(
-                        norm.sf(Z_gp_perm.cpu().numpy()), dtype=stats_dtype(device), device=device
-                    )
-                    m_zs_perm_array[:, :, i] = Z_m_perm
-                    m_pvals_perm_array[:, :, i] = torch.tensor(
-                        norm.sf(Z_m_perm.cpu().numpy()), dtype=stats_dtype(device), device=device
-                    )
-
-            adata.uns["interacting_cell_results"]["np"]["gp"]["perm_cs_a"] = (
-                perm_cs_gp_a.detach().cpu().numpy()
-            )
-            adata.uns["interacting_cell_results"]["np"]["gp"]["perm_cs_b"] = (
-                perm_cs_gp_b.detach().cpu().numpy()
-            )
-            adata.uns["interacting_cell_results"]["np"]["m"]["perm_cs_a"] = (
-                perm_cs_m_a.detach().cpu().numpy()
-            )
-            adata.uns["interacting_cell_results"]["np"]["m"]["perm_cs_b"] = (
-                perm_cs_m_b.detach().cpu().numpy()
-            )
-
-            x_gp_a = (perm_cs_gp_a > cs_gp[:, :, None]).sum(dim=2)
-            x_gp_b = (perm_cs_gp_b > cs_gp[:, :, None]).sum(dim=2)
-            x_m_a = (perm_cs_m_a > cs_m[:, :, None]).sum(dim=2)
-            x_m_b = (perm_cs_m_b > cs_m[:, :, None]).sum(dim=2)
+                    gp_zs_perm_array[:, :, i] = Z_gp_perm.cpu().numpy()
+                    gp_pvals_perm_array[:, :, i] = norm.sf(gp_zs_perm_array[:, :, i])
+                    m_zs_perm_array[:, :, i] = Z_m_perm.cpu().numpy()
+                    m_pvals_perm_array[:, :, i] = norm.sf(m_zs_perm_array[:, :, i])
 
             pvals_gp_a = (x_gp_a + 1).float() / (M + 1)
             pvals_gp_b = (x_gp_b + 1).float() / (M + 1)
@@ -1204,10 +1181,10 @@ def compute_interacting_cell_scores(
 
             if check_analytic_null:
                 adata.uns["interacting_cell_results"]["np"]["analytic_null"] = {
-                    "gp_zs_perm": gp_zs_perm_array.detach().cpu().numpy(),
-                    "gp_pvals_perm": gp_pvals_perm_array.detach().cpu().numpy(),
-                    "m_zs_perm": m_zs_perm_array.detach().cpu().numpy(),
-                    "m_pvals_perm": m_pvals_perm_array.detach().cpu().numpy(),
+                    "gp_zs_perm": gp_zs_perm_array,
+                    "gp_pvals_perm": gp_pvals_perm_array,
+                    "m_zs_perm": m_zs_perm_array,
+                    "m_pvals_perm": m_pvals_perm_array,
                 }
 
             # P-value
@@ -1313,20 +1290,6 @@ def compute_p_results(
         Z_m = C_m / stdG_m
 
     return Z_gp, Z_m
-
-
-def compute_p_int_cell_results_no_ct(
-    C_gp: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
-    C_m: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
-    gene_pairs_ind: list[tuple[Any, Any]],
-    Wtot2: torch.Tensor,
-    eg2s_gp: tuple[torch.Tensor, torch.Tensor],
-    gene_pair_dict: dict,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-cell parametric Z-scores: :func:`compute_p_results` with interacting cell scores."""
-    return compute_p_results(
-        C_gp, C_m, gene_pairs_ind, Wtot2, eg2s_gp, gene_pair_dict, interacting_cell_scores=True
-    )
 
 
 def get_cell_communication_results(
@@ -1473,8 +1436,9 @@ def compute_interaction_module_correlation(
         - metabolite scores, or
         - gene pair scores.
     only_sig_values : bool, default False
-        If True, use only significant interacting cell score values (`cs_sig_pval` or
-        `cs_sig_FDR`).
+        If True, each interaction is correlated over the cells where it is significant
+        (`cs_sig_pval` or `cs_sig_FDR`); with fewer than 3 such cells the coefficient is 0
+        and the p-value 1.
     normalize_values : bool, default False
         Apply min-max normalization to interacting cell score values per interaction.
     use_FDR : bool, default True
@@ -1491,7 +1455,7 @@ def compute_interaction_module_correlation(
     if cor_method not in ["pearson", "spearman"]:
         raise ValueError(f'Invalid method: {cor_method}. Choose either "pearson" or "spearman".')
 
-    adata.uns["cor_method"] = cor_method
+    adata.uns["interaction_module_correlation_method"] = cor_method
 
     if test not in ["parametric", "non-parametric"]:
         raise ValueError('The "test" variable should be one of ["parametric", "non-parametric"].')
@@ -1521,14 +1485,11 @@ def compute_interaction_module_correlation(
                 "compute_interacting_cell_scores(mode='cell_type') first."
             )
         interaction_scores = pd.DataFrame(adata.obsm[ct_scores_key], index=adata.obs_names)
-    elif only_sig_values:
-        sig_str = "FDR" if use_FDR else "pval"
-        interaction_scores = adata.uns["interacting_cell_results"][test_str][interaction_type_str][
-            f"cs_sig_{sig_str}"
-        ]
     else:
+        # cs_sig_*: the scores with NaN in the cells where the interaction is not significant
+        scores_key = f"cs_sig_{'FDR' if use_FDR else 'pval'}" if only_sig_values else "cs"
         interaction_scores = adata.uns["interacting_cell_results"][test_str][interaction_type_str][
-            "cs"
+            scores_key
         ]
         interaction_type_names_key = (
             "metabolites" if interaction_type == "metabolite" else "gene_pairs_sig_names"
@@ -1554,14 +1515,19 @@ def compute_interaction_module_correlation(
         correlation_values = []
         pvals = []
 
-        for module in modules:
-            metab_df = interaction_scores[metab]
-            module_df = adata.obsm[MODULE_KEY][module]
+        metab_values = interaction_scores[metab].to_numpy(dtype=float)
+        # only_sig_values: the cells where the interaction is significant
+        keep = ~np.isnan(metab_values)
 
-            if cor_method == "pearson":
-                correlation_value, pval = pearsonr(metab_df, module_df)
+        for module in modules:
+            module_values = adata.obsm[MODULE_KEY][module].to_numpy(dtype=float)
+
+            if keep.sum() < 3:
+                correlation_value, pval = np.nan, np.nan
+            elif cor_method == "pearson":
+                correlation_value, pval = pearsonr(metab_values[keep], module_values[keep])
             elif cor_method == "spearman":
-                correlation_value, pval = spearmanr(metab_df, module_df)
+                correlation_value, pval = spearmanr(metab_values[keep], module_values[keep])
 
             correlation_values.append(correlation_value)
             pvals.append(pval)

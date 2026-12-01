@@ -13,10 +13,16 @@ from tqdm import tqdm
 from scviva.tools.harreman.hotspot import models
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
+    warn_unstandardized_none_model,
 )
 from scviva.utils import resolve_device, stats_dtype
 
-from ._ccc_scoring import library_size_tensor, set_ccc_umi_counts_obs_key, warn_library_size
+from ._ccc_scoring import (
+    _metabolite_gene_pair_table,
+    library_size_tensor,
+    set_ccc_umi_counts_obs_key,
+    warn_library_size,
+)
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
     FIX_GP_PARAMETRIC_MESSAGE,
@@ -392,6 +398,7 @@ def run_ct_cell_communication_analysis(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_ct_cell_communication")
         sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
         del counts
         sides = standardize_ct_counts(
@@ -586,12 +593,21 @@ def run_ct_cell_communication_analysis(
             out = torch.zeros(
                 (len(cell_type_pairs), n_gp), dtype=stats_dtype(device), device=device
             )
+            x1_by_sender: dict = {}
             for receiver, ks in pairs_by_receiver.items():
-                x2_u = receiver_sides(receiver)[side2]
+                x2_u_t = receiver_sides(receiver)[side2].T.contiguous()
                 for k in ks:
-                    x1_t = sender_sides(cell_type_pairs[k][0])[side1]
-                    out[k] = (x1_t.T * torch.sparse.mm(blocks_now[k], x2_u.T)).sum(0)
+                    sender = cell_type_pairs[k][0]
+                    if sender not in x1_by_sender:
+                        x1_by_sender[sender] = sender_sides(sender)[side1].T
+                    out[k] = (x1_by_sender[sender] * torch.sparse.mm(blocks_now[k], x2_u_t)).sum(0)
             return out
+
+        def csr(blocks_coo):
+            """CSR blocks: the CPU products are several times faster than with COO."""
+            return [block.to_sparse_csr() for block in blocks_coo]
+
+        blocks_csr = csr(blocks)
 
         def unpermuted(ct):
             return sides_np[:, type_idx[ct]]
@@ -606,7 +622,7 @@ def run_ct_cell_communication_analysis(
                 adata.uns["ct_ccc_results"]["p"]["m"]["cs"]
             )
         else:
-            cs_gp = block_scores(unpermuted, unpermuted, blocks)
+            cs_gp = block_scores(unpermuted, unpermuted, blocks_csr)
             adata.uns["ct_ccc_results"]["np"]["gp"]["cs"] = cs_gp.detach().cpu().numpy().copy()
             cs_m = compute_metabolite_cs_ct(
                 cs_gp,
@@ -657,7 +673,7 @@ def run_ct_cell_communication_analysis(
                 def shuffled(ct, type_idx_i=type_idx_i):
                     return sides_np[:, type_idx_i[ct]]
 
-                cs_gp = block_scores(shuffled, shuffled, blocks_i)
+                cs_gp = block_scores(shuffled, shuffled, csr(blocks_i))
             else:
                 idx = torch.empty_like(cell_type_codes, dtype=torch.int64)
                 for ct_indices in cells_by_type:
@@ -666,7 +682,7 @@ def run_ct_cell_communication_analysis(
                 def permuted(ct, idx=idx):
                     return sides_np[:, idx[type_idx[ct]]]
 
-                cs_gp = block_scores(unpermuted if fix_ct else permuted, permuted, blocks)
+                cs_gp = block_scores(unpermuted if fix_ct else permuted, permuted, blocks_csr)
             perm_cs_gp[:, :, i] = cs_gp
 
             cs_m = compute_metabolite_cs_ct(
@@ -734,8 +750,6 @@ def run_ct_cell_communication_analysis(
         if verbose:
             print("Non-parametric test finished.")
 
-    adata.uns["cell_types"] = cell_types.tolist()
-
     return
 
 
@@ -795,25 +809,6 @@ def _tested_by_row(
         k for k, idxs in enumerate(tested_by_row.values()) if len(set(idxs)) < n_gene_pairs
     ]
     return tested_by_row, ct_specific
-
-
-def _metabolite_gene_pair_table(adata: AnnData) -> pd.DataFrame:
-    """One row per (metabolite, gene pair), relabelled by pathway if in ``uns["LR_database"]``."""
-    metabolite_gene_pair_df = (
-        pd.DataFrame.from_dict(adata.uns["gene_pairs_per_metabolite"], orient="index")
-        .rename_axis("metabolite")
-        .explode(["gene_pair", "gene_type"])
-        .reset_index()
-    )
-    if "LR_database" in adata.uns:
-        merged = metabolite_gene_pair_df.merge(
-            adata.uns["LR_database"], left_on="metabolite", right_on="interaction_name", how="left"
-        )
-        LR_df = merged.dropna(subset=["pathway_name"])
-        metabolite_gene_pair_df.loc[
-            metabolite_gene_pair_df.metabolite.isin(LR_df.metabolite), "metabolite"
-        ] = LR_df["pathway_name"].values
-    return metabolite_gene_pair_df
 
 
 def _ct_pair_blocks(
@@ -933,7 +928,7 @@ def create_weights_ct_pairs(
 
 
 def compute_ct_interacting_cell_scores(
-    adata: str | AnnData,
+    adata: AnnData,
     center_counts_for_np_test: bool | None = None,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None = "both",
     restrict_significance: Literal["gene pairs"]
@@ -1191,6 +1186,7 @@ def compute_ct_interacting_cell_scores(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_ct_interacting_cell_scores")
 
         # Gene-pair sides (a gene, or a complex averaged over its genes), standardised once
         sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_sig_ind, mean)
@@ -1263,6 +1259,9 @@ def compute_ct_interacting_cell_scores(
         if used_ct_pairs_set < all_cell_types:
             cs_m_df = cs_m_df.reindex(adata.obs_names, fill_value=0)
         adata.obsm["ct_interacting_cell_results_p_m_cs_df"] = cs_m_df
+
+        # Stored above: released before the non-parametric test allocates its own.
+        del cs_gp, cs_m, counts_1, counts_2
 
         if verbose:
             print("Parametric test finished.")

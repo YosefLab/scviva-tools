@@ -860,6 +860,10 @@ class HarremanHotspotAccessor:
             "Deprecated alias for ``ha.vs.integrate_vision_hotspot_results``, kept for "
             "backward compatibility with code written before it moved to ``ha.vs``."
         ),
+        deprecated=(
+            "ha.hs.integrate_vision_hotspot_results is deprecated and will be removed; use "
+            "ha.vs.integrate_vision_hotspot_results."
+        ),
     )
     del _HS
 
@@ -1127,4 +1131,6 @@ class HarremanPlottingAccessor:
     plot_interaction_module_correlation = adata_delegate(
         _PL, "plot_interaction_module_correlation"
     )
+    plot_sig_mod_correlation = adata_delegate(_PL, "plot_sig_mod_correlation")
+    plot_sig_mod_enrichment = adata_delegate(_PL, "plot_sig_mod_enrichment")
     del _PL

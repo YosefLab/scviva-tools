@@ -368,14 +368,16 @@ class VisionAnalysis:
     ) -> None:
         """Louvain clustering matching R VISION's ``clusterCells()``.
 
-        Recomputes a fresh KNN with ``K = min(num_neighbors, 30)`` — separate
-        from the ``K = sqrt(n)`` weight matrix used for Geary's C.
+        Clusters on the ``K = min(num_neighbors, 30)`` nearest neighbors, a smaller
+        neighborhood than the ``K = sqrt(n)`` weight matrix used for Geary's C. They are read
+        from that weight matrix, which :meth:`setup` has just built on the same latent space,
+        instead of searching the neighbors a second time.
         """
         import random
 
         import igraph as ig
 
-        from scviva.tools.vision.tools.knn import find_knn
+        from scviva.tools.vision.tools.knn import find_knn, nearest_neighbors_from_weights
 
         adata = self._adata
         if obsm_key is not None and obsm_key in adata.obsm:
@@ -384,8 +386,10 @@ class VisionAnalysis:
             if num_neighbors is None:
                 num_neighbors = max(1, round(np.sqrt(n)))
             k = min(num_neighbors, 30)
-            idx, _ = find_knn(latent, k, exact=exact_knn)
-            edges = [(i, int(idx[i, j])) for i in range(n) for j in range(k)]
+            idx = nearest_neighbors_from_weights(adata.obsp[WEIGHTS_OBSP_KEY], k)
+            if idx is None:
+                idx, _ = find_knn(latent, k, exact=exact_knn)
+            edges = np.column_stack((np.repeat(np.arange(n), k), idx.ravel())).tolist()
             g = ig.Graph(n=n, edges=edges, directed=True)
         else:
             w = adata.obsp[WEIGHTS_OBSP_KEY].tocoo()

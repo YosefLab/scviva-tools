@@ -11,8 +11,8 @@ Workflow
 3. ``pool_metadata``: pools ``adata.obs`` metadata (mean for numerics,
    majority vote for categoricals).
 
-Tree-based clustering functions (``depthBasedTreeCluster``, etc.) are part of
-PhyloVision and are not ported here.
+Tree-based clustering (``depthBasedTreeCluster``, etc.) is part of PhyloVision; its port is
+in :mod:`scviva.tools.vision.phylo.tree_clustering`.
 """
 
 from __future__ import annotations
