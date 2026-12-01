@@ -59,32 +59,34 @@ def compute_metabolite_cs_ct(
     with no tested gene pairs). For the rows in ``ct_specific_gene_pairs``, the gene pairs not
     listed for that pair are left out of the sums. ``cs_gp`` itself is not modified.
     """
+    device = cs_gp.device
+    gp_dim = 2 if interacting_cell_scores else 1
+
+    # The mask is applied to each metabolite's gathered columns rather than to the whole of
+    # cs_gp: for per-cell scores, cs_gp is (ct pairs x cells x gene pairs) and a masked copy of
+    # it would double the peak memory.
+    keep = None
     if cell_type_key and ct_specific_gene_pairs:
-        mask_dim = 2 if interacting_cell_scores else 1
-        keep = np.ones((cs_gp.shape[0], cs_gp.shape[mask_dim]), dtype=bool)
+        keep = np.ones((cs_gp.shape[0], cs_gp.shape[gp_dim]), dtype=bool)
         for i, ct_pair in enumerate(gene_pairs_per_ct_pair_ind.keys()):
             if i not in ct_specific_gene_pairs:
                 continue
             keep[i] = False
             keep[i, list(gene_pairs_per_ct_pair_ind[ct_pair])] = True
-        keep = torch.as_tensor(keep, device=cs_gp.device)
-        keep = keep[:, None, :] if interacting_cell_scores else keep
-        cs_gp = torch.where(keep, cs_gp, torch.zeros((), dtype=cs_gp.dtype, device=cs_gp.device))
+        keep = torch.as_tensor(keep, device=device)
+    zero = torch.zeros((), dtype=cs_gp.dtype, device=device)
 
-    device = cs_gp.device
-    scores = []
-
-    for indices in gene_pair_dict.values():
+    shape = list(cs_gp.shape)
+    shape[gp_dim] = len(gene_pair_dict)
+    cs_m = torch.empty(shape, dtype=cs_gp.dtype, device=device)
+    for m, indices in enumerate(gene_pair_dict.values()):
         idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
-        if interacting_cell_scores:
-            summed = cs_gp[:, :, idx_tensor].sum(dim=2)  # (ct pairs, cells)
-        else:
-            summed = cs_gp[:, idx_tensor].sum(dim=1)  # (ct pairs,)
-        scores.append(summed)
-
-    if interacting_cell_scores:
-        cs_m = torch.stack(scores, dim=2)  # (ct pairs, cells, metabolites)
-    else:
-        cs_m = torch.stack(scores, dim=1)
+        part = cs_gp.index_select(gp_dim, idx_tensor)
+        if keep is not None:
+            part_keep = keep[:, idx_tensor]
+            part = torch.where(
+                part_keep[:, None, :] if interacting_cell_scores else part_keep, part, zero
+            )
+        cs_m.select(gp_dim, m).copy_(part.sum(dim=gp_dim))
 
     return cs_m
