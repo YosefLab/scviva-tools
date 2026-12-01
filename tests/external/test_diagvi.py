@@ -858,12 +858,13 @@ def test_construct_custom_guidance_graph_basic(guidance_graph_adatas):
     assert hasattr(graph, "edge_index")
     assert hasattr(graph, "edge_weight")
     assert hasattr(graph, "edge_sign")
-    assert hasattr(graph, "x")
     assert hasattr(graph, "diss_indices")
     assert hasattr(graph, "spatial_indices")
+    # Nodes carry no feature matrix (an identity would be quadratic in the node count)
+    assert graph.x is None
 
     # Check node count: diss (20) + spatial (15) = 35
-    assert graph.x.shape[0] == 20 + 15
+    assert graph.num_nodes == 20 + 15
 
 
 def test_construct_custom_guidance_graph_edge_count(guidance_graph_adatas):

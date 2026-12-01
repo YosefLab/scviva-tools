@@ -248,7 +248,8 @@ class ResolVI(
         )
 
         for tensors in scdl:
-            _, kwargs = self.module._get_fn_args_from_batch(tensors)
+            # Only the encoder is run: the neighbors' expression is not needed.
+            _, kwargs = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
             kwargs = {k: v.to(device) if v is not None else v for k, v in kwargs.items()}
 
             if kwargs["cat_covs"] is not None and self.module.encode_covariates:
@@ -370,7 +371,9 @@ class ResolVI(
         )
 
         for tensors in scdl:
-            args, kwargs = self.module._get_fn_args_from_batch(tensors)
+            # The corrected rate has no diffusion from the neighbors, so their expression
+            # is neither fetched nor encoded.
+            args, kwargs = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
             kwargs = {k: v.to(device) if v is not None else v for k, v in kwargs.items()}
             model_now = partial(self.module.model_simplified, corrected_rate=True)
             importance_dist = _infer.Importance(
@@ -521,10 +524,11 @@ class ResolVI(
 
         for tensors in scdl:
             per_batch_exprs = []
+            # Only the encoder and decoder of the cell itself are run: the neighbors'
+            # expression is not needed. The inputs do not depend on ``transform_batch``.
+            _, kw = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
+            kw = {k: v.to(device) if v is not None else v for k, v in kw.items()}
             for batch in track(transform_batch, disable=silent):
-                _, kw = self.module._get_fn_args_from_batch(tensors)
-                kw = {k: v.to(device) if v is not None else v for k, v in kw.items()}
-
                 if kw["cat_covs"] is not None and self.module.encode_covariates:
                     categorical_input = list(torch.split(kw["cat_covs"], 1, dim=1))
                 else:
@@ -723,14 +727,14 @@ class ResolVI(
         if slice_key is not None:
             batch_key = slice_key
         try:
-            import scanpy
-            from scipy.sparse import csr_matrix
-            from sklearn.neighbors import sort_graph_by_row_values
-            from sklearn.neighbors._base import _kneighbors_from_graph
+            from sklearn.neighbors import NearestNeighbors
         except ImportError as err:
-            raise ImportError(
-                "Please install scanpy and scikit-learn -- `pip install scanpy`"
-            ) from err
+            raise ImportError("Please install scikit-learn -- `pip install scikit-learn`") from err
+
+        try:
+            import rapids_singlecell
+        except ImportError:
+            rapids_singlecell = None
 
         if batch_key is None:
             indices = [np.arange(adata.n_obs)]
@@ -743,21 +747,43 @@ class ResolVI(
         index_neighbor = np.zeros([adata.n_obs, n_neighbors], dtype=int)
 
         for index in indices:
-            sub_data = adata[index].copy()
-            try:
-                import rapids_singlecell
-
-                rapids_singlecell.pp.neighbors(
-                    sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
+            if rapids_singlecell is None:
+                # Exact search on the coordinates. Only the neighbor indices and distances
+                # are needed, so this skips the connectivity graph that
+                # ``scanpy.pp.neighbors`` builds on top of them, and the copy of the
+                # expression data that subsetting the AnnData would make.
+                coordinates = np.asarray(adata.obsm[spatial_rep])[index]
+                # One more than needed, as each cell is its own nearest neighbor.
+                distances, index_neighbor_batch = (
+                    NearestNeighbors(n_neighbors=n_neighbors + 1)
+                    .fit(coordinates)
+                    .kneighbors(coordinates)
                 )
-            except ImportError:
-                scanpy.pp.neighbors(sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep)
+                # Drop each cell's entry for itself. It is not always in the first column
+                # (cells with identical coordinates), and is missing altogether when more
+                # than ``n_neighbors`` other cells share the coordinates: drop the last
+                # column for those.
+                keep = index_neighbor_batch != np.arange(len(index))[:, None]
+                keep[keep.all(axis=1), -1] = False
+                index_neighbor_batch = index_neighbor_batch[keep].reshape(-1, n_neighbors)
+                distance_neighbor[index, :] = distances[keep].reshape(-1, n_neighbors) ** 2
+                index_neighbor[index, :] = index[index_neighbor_batch]
+                continue
+
+            from scipy.sparse import csr_matrix
+            from sklearn.neighbors import sort_graph_by_row_values
+            from sklearn.neighbors._base import _kneighbors_from_graph
+
+            sub_data = adata[index].copy()
+            rapids_singlecell.pp.neighbors(
+                sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
+            )
             # Square element-wise (``**`` on a sparse matrix is the matrix power D @ D),
             # then sort each row by distance: ``_kneighbors_from_graph`` keeps the first
             # ``n_neighbors`` stored entries per row.
             distances = sub_data.obsp["distances"].power(2).tocoo()
-            # Drop each cell's entry for itself. For large data the approximate search stores
-            # it as an explicit zero, which would be kept as the nearest "neighbor" below.
+            # Drop each cell's entry for itself, which would otherwise be kept as the
+            # nearest "neighbor" below.
             not_self = distances.row != distances.col
             distances = csr_matrix(
                 (
@@ -1155,17 +1181,20 @@ class ResolVI(
         if indices is None:
             indices = np.arange(adata.n_obs)
 
-        sampled_prediction = self.sample_posterior(
-            adata=adata,
-            indices=indices,
-            model=self.module.model_corrected,
-            return_sites=["probs_prediction"],
-            num_samples=num_samples,
-            return_samples=False,
-            batch_size=batch_size,
-            summary_frequency=10,
-            return_observed=True,
-        )
+        # The prediction only depends on the latent of the cell itself, and the corrected
+        # model has no diffusion from the neighbors: do not fetch or encode them.
+        with self.module.skip_neighbors():
+            sampled_prediction = self.sample_posterior(
+                adata=adata,
+                indices=indices,
+                model=self.module.model_corrected,
+                return_sites=["probs_prediction"],
+                num_samples=num_samples,
+                return_samples=False,
+                batch_size=batch_size,
+                summary_frequency=10,
+                return_observed=True,
+            )
         y_pred = sampled_prediction["post_sample_means"]["probs_prediction"]
 
         if not soft:

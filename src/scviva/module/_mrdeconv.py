@@ -282,7 +282,7 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
                     n_samples, -1, self.n_latent
                 )
                 enum_label = (
-                    torch.arange(0, self.n_labels).repeat(m).view((-1, 1))
+                    torch.arange(0, self.n_labels, device=x.device).repeat(m).view((-1, 1))
                 )  # m * n_labels, 1
                 batch_rep = self.compute_embedding(
                     REGISTRY_KEYS.BATCH_KEY, tensors[REGISTRY_KEYS.BATCH_KEY]
@@ -292,7 +292,7 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
                 )
                 decoder_input = torch.cat([prior_sampled, batch_rep_input], dim=-1)
                 px_scale_augment_ = torch.nn.Softmax(dim=-1)(
-                    self.px_decoder(self.decoder(decoder_input, enum_label.to(x.device)))
+                    self.px_decoder(self.decoder(decoder_input, enum_label))
                     + self.per_ct_bias[enum_label.ravel()].unsqueeze(-3)
                     + self.beta.view(1, 1, -1)
                 )
@@ -306,9 +306,10 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
                 )  # (samples, m, n_labels, n_genes)
                 px_rate = library * px_scale_augment  # (samples, m, n_labels, n_genes)
                 ratios_ct_augmentation = (
-                    torch.distributions.Dirichlet(torch.zeros(self.n_labels) + 0.03)
-                    .sample([n_samples, m])
-                    .to(x.device)
+                    # sampled on the device of the data rather than moved there from the CPU
+                    torch.distributions.Dirichlet(
+                        torch.full((self.n_labels,), 0.03, device=x.device)
+                    ).sample([n_samples, m])
                 )
                 ratios_ct_augmentation = ratios_ct_augmentation.reshape(
                     n_samples, m, self.n_labels

@@ -498,18 +498,12 @@ class nicheVAE(VAE):
             u_prior_scales = torch.exp(self.prior_log_scales) + 1e-4
 
             if self.semisupervised:
-                logits_input = (
-                    torch.stack(
-                        [
-                            torch.nn.functional.one_hot(y_i, self.n_labels)
-                            if y_i < self.n_labels
-                            else torch.zeros(self.n_labels)
-                            for y_i in y.ravel()
-                        ]
-                    )
-                    .to(z.device)
-                    .float()
-                )
+                # One-hot of the label; the unlabeled category (``n_labels``) gets all zeros.
+                y_flat = y.ravel().long()
+                is_labeled = y_flat < self.n_labels
+                logits_input = one_hot(
+                    y_flat.clamp(max=self.n_labels - 1), self.n_labels
+                ).float() * is_labeled.unsqueeze(-1).to(z.device)
                 u_prior_logits = u_prior_logits + 10 * logits_input
                 u_prior_means = u_prior_means.expand(y.shape[0], -1, -1)
                 u_prior_scales = u_prior_scales.expand(y.shape[0], -1, -1)
