@@ -51,18 +51,24 @@ def compute_metabolite_cs_ct(
     ct_specific_gene_pairs: list[int] | None = None,
     interacting_cell_scores: bool = False,
 ) -> torch.Tensor:
-    """Compute metabolite scores with optional cell type-pair masking."""
+    """Compute metabolite scores with optional cell type-pair masking.
+
+    Row ``i`` of ``cs_gp`` belongs to the ``i``-th key of ``gene_pairs_per_ct_pair_ind``, so the
+    dict must list the cell-type pairs in the row order of ``cs_gp`` (an empty list for a pair
+    with no tested gene pairs). For the rows in ``ct_specific_gene_pairs``, the gene pairs not
+    listed for that pair are left out of the sums. ``cs_gp`` itself is not modified.
+    """
     if cell_type_key and ct_specific_gene_pairs:
+        mask_dim = 2 if interacting_cell_scores else 1
+        keep = np.ones((cs_gp.shape[0], cs_gp.shape[mask_dim]), dtype=bool)
         for i, ct_pair in enumerate(gene_pairs_per_ct_pair_ind.keys()):
             if i not in ct_specific_gene_pairs:
                 continue
-            mask_dim = 2 if interacting_cell_scores else 1
-            mask = np.ones(cs_gp.shape[mask_dim], dtype=bool)
-            mask[gene_pairs_per_ct_pair_ind[ct_pair]] = False
-            if interacting_cell_scores:
-                cs_gp[i, :, mask] = 0
-            else:
-                cs_gp[i, mask] = 0
+            keep[i] = False
+            keep[i, list(gene_pairs_per_ct_pair_ind[ct_pair])] = True
+        keep = torch.as_tensor(keep, device=cs_gp.device)
+        keep = keep[:, None, :] if interacting_cell_scores else keep
+        cs_gp = torch.where(keep, cs_gp, torch.zeros((), dtype=cs_gp.dtype, device=cs_gp.device))
 
     device = cs_gp.device
     scores = []

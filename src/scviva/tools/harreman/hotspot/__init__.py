@@ -7,6 +7,7 @@ from .modules import (
     calculate_super_module_scores,
     compute_top_scoring_modules,
     create_modules,
+    group_modules_by_correlation,
 )
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "compute_local_correlation",
     "compute_top_scoring_modules",
     "create_modules",
+    "group_modules_by_correlation",
     "integrate_vision_hotspot_results",
     "load_metabolic_genes",
 ]
