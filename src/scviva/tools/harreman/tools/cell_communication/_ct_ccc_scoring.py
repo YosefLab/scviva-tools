@@ -933,7 +933,7 @@ def create_weights_ct_pairs(
 
 
 def compute_ct_interacting_cell_scores(
-    adata: str | AnnData,
+    adata: AnnData,
     center_counts_for_np_test: bool | None = None,
     test: Literal["parametric"] | Literal["non-parametric"] | Literal["both"] | None = "both",
     restrict_significance: Literal["gene pairs"]
@@ -1263,6 +1263,9 @@ def compute_ct_interacting_cell_scores(
         if used_ct_pairs_set < all_cell_types:
             cs_m_df = cs_m_df.reindex(adata.obs_names, fill_value=0)
         adata.obsm["ct_interacting_cell_results_p_m_cs_df"] = cs_m_df
+
+        # Stored above: released before the non-parametric test allocates its own.
+        del cs_gp, cs_m, counts_1, counts_2
 
         if verbose:
             print("Parametric test finished.")

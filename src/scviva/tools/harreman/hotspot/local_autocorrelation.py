@@ -45,8 +45,8 @@ def load_metabolic_genes(
 
     Parameters
     ----------
-    species : {"mouse", "human"}, optional (default: "mouse")
-        Species used to select the correct metabolic gene list .
+    species : {"mouse", "human"}
+        Species used to select the metabolic gene list.
 
     Returns
     -------

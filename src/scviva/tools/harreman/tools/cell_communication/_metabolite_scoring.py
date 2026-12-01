@@ -76,13 +76,13 @@ def compute_metabolite_cs_ct(
     for indices in gene_pair_dict.values():
         idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
         if interacting_cell_scores:
-            summed = cs_gp[:, :, idx_tensor].sum(dim=2)  # shape: (cells,)
+            summed = cs_gp[:, :, idx_tensor].sum(dim=2)  # (ct pairs, cells)
         else:
-            summed = cs_gp[:, idx_tensor].sum(dim=1)  # scalar
+            summed = cs_gp[:, idx_tensor].sum(dim=1)  # (ct pairs,)
         scores.append(summed)
 
     if interacting_cell_scores:
-        cs_m = torch.stack(scores, dim=2)  # shape: (cells, metabolites)
+        cs_m = torch.stack(scores, dim=2)  # (ct pairs, cells, metabolites)
     else:
         cs_m = torch.stack(scores, dim=1)
 

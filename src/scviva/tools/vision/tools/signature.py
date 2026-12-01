@@ -312,7 +312,7 @@ def _batch_sig_eval_norm(
     ----------
     norm_data : NormData
         Lazy normalisation container produced by
-        :func:`~._normalization.get_normalized_copy_sparse`.
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse`.
     sig_matrix : array-like of shape (n_genes, n_sigs)
         Signature weight matrix (+1 up, -1 down, 0 absent).
     device : str, optional
@@ -1125,8 +1125,8 @@ def compute_signatures_anndata(
 
     For sparse expression matrices the computation is performed entirely
     without densifying the n_cells x n_genes matrix.  A
-    :class:`~._normalization.NormData` object is built from the expression
-    data and :func:`_batch_sig_eval_norm` is called, selecting
+    :class:`~scviva.tools.vision.preprocessing.normalization.NormData` object is built from the
+    expression data and :func:`_batch_sig_eval_norm` is called, selecting
     CUDA -> MPS -> scipy automatically.
 
     For dense inputs the existing VISION z-score formula is retained.
@@ -1147,8 +1147,8 @@ def compute_signatures_anndata(
         read from the DataFrame index (if applicable) or auto-generated.
     sig_norm_method : str, optional
         Normalisation method passed to
-        :func:`~._normalization.get_normalized_copy_sparse` for the sparse
-        path.  Matches R VISION's ``sig_norm_method`` parameter; default
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse` for
+        the sparse path.  Matches R VISION's ``sig_norm_method`` parameter; default
         ``"znorm_columns"`` (z-normalise each cell across genes).
     device : str, optional
         Compute device for :func:`_batch_sig_eval_norm`; ``"auto"`` by

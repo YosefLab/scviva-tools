@@ -94,8 +94,7 @@ def calculate_module_scores(
 
     module_scores = pd.DataFrame(module_scores)
 
-    # `obs_names` is identical between `adata` and `adata.raw` (only `var` differs);
-    # `Raw` has no `.obs` attribute, so this must not branch on `use_raw`.
+    # `obs_names` is the same for `adata` and `adata.raw` (only `var` differs).
     module_scores.index = adata.obs_names
 
     adata.obsm["module_scores"] = module_scores
@@ -674,15 +673,14 @@ def calculate_super_module_scores(
 
     super_module_scores = pd.DataFrame(super_module_scores)
     if not super_module_scores.empty:
-        # See the analogous fix in calculate_module_scores above: `Raw` has no
-        # `.obs`, and `obs_names` never differs between `adata`/`adata.raw`.
         super_module_scores.index = adata.obs_names
 
     adata.varm["gene_loadings_sm"] = gene_loadings_sm
     adata.obsm["super_module_scores"] = super_module_scores
     adata.uns["gene_modules_sm"] = gene_modules_sm
 
-    print("Finished computing super-module scores in %.3f seconds" % (time.time() - start))
+    if verbose:
+        print("Finished computing super-module scores in %.3f seconds" % (time.time() - start))
 
     return
 

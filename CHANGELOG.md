@@ -9,26 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.9]
 
-### Fixed
-
-- Non-parametric `compute_interacting_cell_scores` ran out of GPU memory on real data: it held
-  four cells x gene pairs x `M` permutation-score tensors on the device (7 GiB each for the
-  ResolVI tutorial with `n_permutations=1000`) and copied them to
-  `uns["interacting_cell_results"]["np"]["gp"|"m"]["perm_cs_a"|"perm_cs_b"]`, which nothing read.
-  The permutation loop now keeps only the per-cell exceedance counts, so memory no longer grows
-  with `M`, and it runs two sparse products per permutation instead of four. The `perm_cs_a` /
-  `perm_cs_b` entries are no longer stored; scores, p-values and FDRs are unchanged. With
-  `check_analytic_null=True` the per-permutation Z and p-value arrays are held on the host.
-- Parametric `compute_interacting_cell_scores`: homomeric pairs (the same gene or complex on both
-  sides) took the second moment of the whole graph (`Wtot2`) as their per-cell second moment, so
-  their per-cell Z was about 0 and never significant (SD 0.01 on null data). They now use the
-  cell's own second moment, like the other pairs (SD 1.0 on null data). Complexes, which are tuples
-  there, were not recognised as homomeric (SD 0.5). Homomeric complexes are also recognised
-  regardless of gene order when the scores are halved. `compute_cell_communication` results are
-  unchanged.
-
 ### Added
 
+- HarremanDB adds metabolite-transporter associations derived from genome-scale metabolic
+  models (RECON2, Human-GEM, Mouse-GEM extracellular transport reactions), with the transport
+  direction of each gene in two new columns, `Import_genes` and `Export_genes`. Drugs, xenobiotics,
+  water-like molecules and non-physiological ions are removed and synonymous metabolites merged.
+  The files are read from a versioned `HarremanDB/v2` folder, so v0.1.8 keeps its own.
+- `HarremanAnalysis.setup`, `extract_interaction_db` and `extract_transporter_info` take
+  `use_directionality=` (default `False`): genes with only import (export) evidence are labelled
+  importers (exporters), so importer-importer and exporter-exporter pairs are not tested. All
+  other genes stay bidirectional.
 - {func}`scviva.tl.harreman.hs.compute_local_correlation` computes the pairwise statistics over
   blocks of genes sized to a 4 GB working-set budget by default (`chunk_memory_gb=4.0`). Peak
   memory drops from the centered counts plus two full cells x genes products to the centered
@@ -54,6 +45,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Non-parametric `compute_cell_communication` runs two sparse products per permutation instead
+  of four (30k cells, 60 gene pairs, `M=1000`: 81 s -> 56 s on CPU, 3.6 s -> 2.4 s on GPU). Results
+  are unchanged. The per-permutation scores
+  `uns["ccc_results"]["np"]["gp"|"m"]["perm_cs_a"|"perm_cs_b"]`, which nothing read, are no longer
+  stored.
+- `VisionAnalysis.setup` searches the nearest neighbors once: the Louvain clustering reads its
+  smaller neighborhood from the weight graph instead of running a second search. Clusters are
+  unchanged.
+- `compute_ct_interacting_cell_scores` with `test="both"` releases the parametric scores before
+  the non-parametric ones are computed (peak device memory 0.83 -> 0.61 GB at 30k cells, 25
+  cell-type pairs, 60 gene pairs).
+- `calculate_super_module_scores` prints its timing only with `verbose=True`, and
+  `compute_cell_communication(test="parametric")` no longer prints "Non-parametric test finished.".
 - Hotspot centering (autocorrelation, pairwise correlation, module scores) no longer
   materializes the count model's unused genes x cells intermediates: up to five fewer full-size
   copies at the peak (32,701 cells x 6,942 genes: 13.5 -> 8.5 GB), with identical results.
@@ -148,6 +152,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Non-parametric `compute_interacting_cell_scores` ran out of GPU memory on real data: it held
+  four cells x gene pairs x `M` permutation-score tensors on the device (7 GiB each for the
+  ResolVI tutorial with `n_permutations=1000`) and copied them to
+  `uns["interacting_cell_results"]["np"]["gp"|"m"]["perm_cs_a"|"perm_cs_b"]`, which nothing read.
+  The permutation loop now keeps only the per-cell exceedance counts, so memory no longer grows
+  with `M`, and it runs two sparse products per permutation instead of four. The `perm_cs_a` /
+  `perm_cs_b` entries are no longer stored; scores, p-values and FDRs are unchanged. With
+  `check_analytic_null=True` the per-permutation Z and p-value arrays are held on the host.
+- Parametric `compute_interacting_cell_scores`: homomeric pairs (the same gene or complex on both
+  sides) took the second moment of the whole graph (`Wtot2`) as their per-cell second moment, so
+  their per-cell Z was about 0 and never significant (SD 0.01 on null data). They now use the
+  cell's own second moment, like the other pairs (SD 1.0 on null data). Complexes, which are tuples
+  there, were not recognised as homomeric (SD 0.5). Homomeric complexes are also recognised
+  regardless of gene order when the scores are halved. `compute_cell_communication` results are
+  unchanged.
+- `pl.vision.plot_vision_de_results` read `uns["one_vs_all_*"]` tables that nothing writes and
+  raised a `KeyError` after `compute_differential_expression`. It now plots the tables that
+  method stores (`uns["vision_signature_differential"][var]`, and the numeric table of
+  `uns["vision_meta_differential"][var]`).
+- `plot_ct_interacting_cell_scores(deconv_adata=...)` raised a `KeyError` (it looked for the
+  scores in `uns`; they are in `obsm`). The scores of the deconvolved rows are now summed per spot
+  (`obs["barcodes"]`) and plotted on the spots of `adata`, which is no longer modified.
+- `compute_interaction_module_correlation(only_sig_values=True)` failed with `AttributeError:
+  'numpy.ndarray' object has no attribute 'columns'`. Each interaction is now correlated over the
+  cells where it is significant (fewer than 3 such cells: coefficient 0, p-value 1).
+- `figsize` had no effect in `plot_interacting_cell_scores` and
+  `plot_ct_interacting_cell_scores`; each map is now drawn on a figure of that size (default
+  `(10, 10)`).
+- `compute_interaction_module_correlation` and `integrate_vision_hotspot_results` both stored
+  their correlation method in `uns["cor_method"]`, so the colorbar label of one plot followed the
+  last call of the other. They now store `uns["interaction_module_correlation_method"]` and
+  `uns["sig_mod_correlation_method"]`; the plots still read `uns["cor_method"]` from older objects.
+- `compute_local_autocorrelation(accelerator=...)` was accepted and ignored; passing it now emits
+  a `FutureWarning` (use `device`).
+- The colorbar label of the Harreman clustered heatmaps (`local_correlation_plot`,
+  `average_local_correlation_plot`, `module_score_correlation_plot`,
+  `plot_interaction_module_correlation`) is set on the colorbar itself; the search for it picked
+  the last axis of the figure.
 - `scviva.tl.vision.rank_genes_groups` with the Wilcoxon test (the default, used by
   `VisionAnalysis.compute_differential_expression` and `compute_one_vs_one_de`) gave every gene
   or signature of a group the same score and p-value under pandas 3. The rank sums were taken

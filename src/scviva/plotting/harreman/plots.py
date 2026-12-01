@@ -78,8 +78,6 @@ def local_correlation_plot(
         row_colors=row_colors,
         rasterized=True,
     )
-
-    fig = plt.gcf()
     plt.sca(cm.ax_heatmap)
     plt.ylabel("")
     plt.xlabel("")
@@ -113,21 +111,8 @@ def local_correlation_plot(
         )
     plt.xticks([])
 
-    # Find the colorbar 'child' and modify
-    min_delta = 1e99
-    min_aa = None
-    for aa in fig.get_children():
-        try:
-            bbox = aa.get_position()
-            delta = (0 - bbox.xmin) ** 2 + (1 - bbox.ymax) ** 2
-            if delta < min_delta:
-                delta = min_delta
-                min_aa = aa
-        except AttributeError:
-            pass
-
-    min_aa.set_ylabel("Z-Scores")
-    min_aa.yaxis.set_label_position("left")
+    cm.ax_cbar.set_ylabel("Z-Scores")
+    cm.ax_cbar.yaxis.set_label_position("left")
 
     if show:
         plt.show()
@@ -223,8 +208,6 @@ def average_local_correlation_plot(
         row_cluster=row_cluster,
         col_cluster=col_cluster,
     )
-
-    fig = plt.gcf()
     plt.sca(cm.ax_heatmap)
     plt.ylabel("")
     plt.xlabel("")
@@ -255,21 +238,8 @@ def average_local_correlation_plot(
         )
     plt.xticks([])
 
-    # Find the colorbar 'child' and modify
-    min_delta = 1e99
-    min_aa = None
-    for aa in fig.get_children():
-        try:
-            bbox = aa.get_position()
-            delta = (0 - bbox.xmin) ** 2 + (1 - bbox.ymax) ** 2
-            if delta < min_delta:
-                delta = min_delta
-                min_aa = aa
-        except AttributeError:
-            pass
-
-    min_aa.set_ylabel("Avg. local correlation Z")
-    min_aa.yaxis.set_label_position("left")
+    cm.ax_cbar.set_ylabel("Avg. local correlation Z")
+    cm.ax_cbar.yaxis.set_label_position("left")
 
     if show:
         plt.show()
@@ -359,8 +329,6 @@ def module_score_correlation_plot(
         row_cluster=row_cluster,
         col_cluster=col_cluster,
     )
-
-    fig = plt.gcf()
     plt.sca(cm.ax_heatmap)
     plt.ylabel("")
     plt.xlabel("")
@@ -391,21 +359,8 @@ def module_score_correlation_plot(
         )
     plt.xticks([])
 
-    # Find the colorbar 'child' and modify
-    min_delta = 1e99
-    min_aa = None
-    for aa in fig.get_children():
-        try:
-            bbox = aa.get_position()
-            delta = (0 - bbox.xmin) ** 2 + (1 - bbox.ymax) ** 2
-            if delta < min_delta:
-                delta = min_delta
-                min_aa = aa
-        except AttributeError:
-            pass
-
-    min_aa.set_ylabel(f"{method.capitalize()} R")
-    min_aa.yaxis.set_label_position("left")
+    cm.ax_cbar.set_ylabel(f"{method.capitalize()} R")
+    cm.ax_cbar.yaxis.set_label_position("left")
 
     if show:
         plt.show()
@@ -888,8 +843,6 @@ def plot_sig_mod_correlation(
         coef, cmap=cmap, xticklabels=True, yticklabels=True, mask=padj > 0.05, center=0
     )
 
-    fig = plt.gcf()
-
     for tick in g.ax_heatmap.get_xticklabels():
         tick.set_rotation(x_rotation)
     for tick in g.ax_heatmap.get_yticklabels():
@@ -914,23 +867,10 @@ def plot_sig_mod_correlation(
                 color="black",
             )
 
-    # Find the colorbar 'child' and modify
-    min_delta = 1e99
-    min_aa = None
-    for aa in fig.get_children():
-        try:
-            bbox = aa.get_position()
-            delta = (0 - bbox.xmin) ** 2 + (1 - bbox.ymax) ** 2
-            if delta < min_delta:
-                delta = min_delta
-                min_aa = aa
-        except AttributeError:
-            pass
-
     cor_method = adata.uns.get("sig_mod_correlation_method", adata.uns.get("cor_method"))
     label = "Spearman R" if cor_method == "spearman" else "Pearson R"
-    min_aa.set_ylabel(label)
-    min_aa.yaxis.set_label_position("left")
+    g.ax_cbar.set_ylabel(label)
+    g.ax_cbar.yaxis.set_label_position("left")
 
     plt.show()
 
@@ -1123,8 +1063,6 @@ def plot_interaction_module_correlation(
         figsize=figsize,
     )
 
-    fig = plt.gcf()
-
     for tick in g.ax_heatmap.get_xticklabels():
         tick.set_rotation(x_rotation)
     for tick in g.ax_heatmap.get_yticklabels():
@@ -1149,24 +1087,11 @@ def plot_interaction_module_correlation(
                 color="black",
             )
 
-    # Find the colorbar 'child' and modify
-    min_delta = 1e99
-    min_aa = None
-    for aa in fig.get_children():
-        try:
-            bbox = aa.get_position()
-            delta = (0 - bbox.xmin) ** 2 + (1 - bbox.ymax) ** 2
-            if delta < min_delta:
-                delta = min_delta
-                min_aa = aa
-        except AttributeError:
-            pass
-
     cor_method = adata.uns.get(
         "interaction_module_correlation_method", adata.uns.get("cor_method")
     )
     label = "Spearman R" if cor_method == "spearman" else "Pearson R"
-    min_aa.set_ylabel(label)
-    min_aa.yaxis.set_label_position("left")
+    g.ax_cbar.set_ylabel(label)
+    g.ax_cbar.yaxis.set_label_position("left")
 
     plt.show()

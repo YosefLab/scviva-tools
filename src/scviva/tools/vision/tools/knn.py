@@ -166,6 +166,33 @@ def compute_knn_weights(
     return weights
 
 
+def nearest_neighbors_from_weights(weights: csr_matrix, k: int) -> np.ndarray | None:
+    """The ``k`` nearest neighbors of every cell, read from a :func:`compute_knn_weights` graph.
+
+    The kernel decreases with distance, so the ``k`` largest weights of a row are its ``k``
+    nearest neighbors, nearest first. This saves a second neighbor search when a smaller
+    neighborhood of the same latent space is needed.
+
+    Returns
+    -------
+    ndarray of shape (n_cells, k), or ``None`` if a row has fewer than ``k`` neighbors.
+    """
+    weights = csr_matrix(weights)
+    counts = np.diff(weights.indptr)
+    if counts.size == 0 or counts.min() < k:
+        return None
+    if counts.min() == counts.max():
+        data = weights.data.reshape(-1, counts[0])
+        indices = weights.indices.reshape(-1, counts[0])
+        order = np.argsort(-data, axis=1, kind="stable")[:, :k]
+        return np.take_along_axis(indices, order, axis=1).astype(np.intp)
+    out = np.empty((weights.shape[0], k), dtype=np.intp)
+    for i, (start, end) in enumerate(zip(weights.indptr[:-1], weights.indptr[1:], strict=True)):
+        order = np.argsort(-weights.data[start:end], kind="stable")[:k]
+        out[i] = weights.indices[start:end][order]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Tree-based KNN (PhyloVision)
 # ---------------------------------------------------------------------------
@@ -489,7 +516,7 @@ def compute_knn_weights_anndata(
     ----------
     adata : AnnData
         Annotated data matrix.  Must have ``obsm_key`` in ``adata.obsm``
-        (e.g. produced by :func:`~visionpy.projections.compute_latent_space`).
+        (e.g. produced by :func:`~scviva.tools.vision.tools.projections.compute_latent_space`).
     obsm_key : str, optional
         Key in ``adata.obsm`` for the latent-space coordinates,
         by default ``"X_pca"``.

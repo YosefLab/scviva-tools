@@ -49,11 +49,11 @@ def apply_gene_filtering(
         If True, filters genes based on sparsity across all cells.
     threshold : float, optional (default: 0.2)
         Minimum fraction of cells in which the gene must be expressed.
-    autocorrelation_filt : str, optional (default: False)
+    autocorrelation_filt : bool, optional (default: False)
         If True, filters genes based on spatial autocorrelation significance.
-    expression_filt : str, optional (default: False)
+    expression_filt : bool, optional (default: False)
         If True, filters genes based on expression in each cell type.
-    de_filt : str, optional (default: False)
+    de_filt : bool, optional (default: False)
         If True, filters genes based on differential expression between each cell type and the
         rest.
     umi_counts_obs_key : str, optional
@@ -322,8 +322,8 @@ def compute_gene_pairs(
     Returns
     -------
     None
-        Results are stored in the following keys in `adata.uns`: `lcs`, `lc_zs`,
-        `lc_z_pvals`, and `lc_z_FDR`.
+        Results are stored in `adata.uns`: `gene_pairs`, `gene_pairs_per_metabolite` and, for
+        cell-type-specific analyses, `cell_type_pairs` and `gene_pairs_per_ct_pair`.
     """
     start = time.time()
     if verbose:
@@ -479,7 +479,6 @@ def compute_gene_pairs(
             ligand = ligand[0] if len(ligand) == 1 else ligand
             receptor = adata.uns["receptor"].loc[metabolite].dropna().tolist()
             receptor = receptor[0] if len(receptor) == 1 else receptor
-            # if len(ligand) == 0 or len(receptor) == 0:
             if not ligand or not receptor:
                 continue
             all_pairs = (

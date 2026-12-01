@@ -510,3 +510,26 @@ def test_vision_tl_accessor_delegates_to_underlying_functions(monkeypatch):
     other_adata = _make_adata()
     va.tl.compute_knn_weights(other_adata, K=3)
     assert calls["compute_knn_weights"] == (other_adata, {"K": 3})
+
+
+def test_cluster_neighbors_are_read_from_the_weight_graph(monkeypatch):
+    """setup() searches the neighbors once: clustering reads the nearest ones off the weights."""
+    rng = np.random.default_rng(0)
+    latent = rng.normal(size=(400, 5))
+    weights = vision_knn.compute_knn_weights(latent, K=20, exact=True)
+    expected, _ = vision_knn.find_knn(latent, 7, exact=True)
+    np.testing.assert_array_equal(vision_knn.nearest_neighbors_from_weights(weights, 7), expected)
+    assert vision_knn.nearest_neighbors_from_weights(weights, 21) is None
+
+    adata = _make_adata(n_obs=400)
+    adata.obsm["X_pca"] = latent
+    searches = []
+    find_knn = vision_knn.find_knn
+    monkeypatch.setattr(
+        vision_knn,
+        "find_knn",
+        lambda *args, **kwargs: searches.append(1) or find_knn(*args, **kwargs),
+    )
+    VisionAnalysis(adata).setup(compute_neighbors_on_key="X_pca", exact_knn=True)
+    assert len(searches) == 1
+    assert adata.obs[CLUSTERS_OBS_KEY].nunique() > 1

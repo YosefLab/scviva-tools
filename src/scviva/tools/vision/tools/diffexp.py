@@ -153,7 +153,7 @@ def _get_mean_var(X) -> tuple[np.ndarray, np.ndarray]:
     Notes
     -----
     This is a local, independent copy kept separate from
-    :func:`~._normalization._get_mean_var` (which uses ``ddof=1``); the two
+    ``_get_mean_var`` of ``scviva.tools.vision._utils`` (which uses ``ddof=1``); the two
     are not interchangeable and this one is used only within this module,
     matching the original vendored visionpy implementation.
 
