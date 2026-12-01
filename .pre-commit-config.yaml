@@ -48,11 +48,7 @@ repos:
     rev: v2.4.3
     hooks:
       - id: codespell
-        args:
-          [
-            "--skip=docs/tutorials/*.ipynb,scripts/harreman/*.ipynb,docs/superpowers/**",
-            "--ignore-words-list=theis,raison,mor,gord,commun,scarches,coo,ot",
-          ]
+        args: ["--skip=docs/tutorials/*.ipynb,docs/superpowers/**", "--ignore-words-list=theis,raison,mor,gord,commun,scarches,coo,ot"]
 
   - repo: local
     hooks:
@@ -64,7 +60,7 @@ repos:
         language: fail
         files: '.*\.rej$'
 ci:
-  autoupdate_commit_msg: "[pre-commit.ci] pre-commit autoupdate"
+  autoupdate_commit_msg: '[pre-commit.ci] pre-commit autoupdate'
   autoupdate_schedule: weekly
   skip:
     - biome-format
