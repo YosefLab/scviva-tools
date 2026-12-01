@@ -25,20 +25,21 @@ def compute_metabolite_cs(
         - If interacting_cell_scores is True: shape (cells, num_metabolites)
     """
     device = cs_gp.device
-    scores = []
-
-    for indices in gene_pair_dict.values():
-        idx_tensor = torch.tensor(indices, device=device, dtype=torch.long)
-        if interacting_cell_scores:
-            summed = cs_gp[:, idx_tensor].sum(dim=1)  # shape: (cells,)
-        else:
-            summed = cs_gp[idx_tensor].sum()  # scalar
-        scores.append(summed)
+    # One gather and one scatter-add over all (metabolite, gene pair) entries, instead of a
+    # gather, a sum and a stack per metabolite. Entries of other metabolites are never mixed
+    # in, so a NaN score stays within the metabolites of its gene pair.
+    pair_idx = [i for indices in gene_pair_dict.values() for i in indices]
+    metabolite_idx = [m for m, indices in enumerate(gene_pair_dict.values()) for _ in indices]
+    pair_idx = torch.tensor(pair_idx, device=device, dtype=torch.long)
+    metabolite_idx = torch.tensor(metabolite_idx, device=device, dtype=torch.long)
+    n_metabolites = len(gene_pair_dict)
 
     if interacting_cell_scores:
-        cs_m = torch.stack(scores, dim=1)  # shape: (cells, metabolites)
+        cs_m = torch.zeros((cs_gp.shape[0], n_metabolites), dtype=cs_gp.dtype, device=device)
+        cs_m.index_add_(1, metabolite_idx, cs_gp[:, pair_idx])  # (cells, metabolites)
     else:
-        cs_m = torch.stack(scores)  # shape: (metabolites,)
+        cs_m = torch.zeros(n_metabolites, dtype=cs_gp.dtype, device=device)
+        cs_m.index_add_(0, metabolite_idx, cs_gp[pair_idx])  # (metabolites,)
 
     return cs_m
 

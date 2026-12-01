@@ -13,6 +13,7 @@ from tqdm import tqdm
 from scviva.tools.harreman.hotspot import models
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
+    warn_unstandardized_none_model,
 )
 from scviva.utils import resolve_device, stats_dtype
 
@@ -397,6 +398,7 @@ def run_ct_cell_communication_analysis(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_ct_cell_communication")
         sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_ind, mean)
         del counts
         sides = standardize_ct_counts(
@@ -1184,6 +1186,7 @@ def compute_ct_interacting_cell_scores(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_ct_interacting_cell_scores")
 
         # Gene-pair sides (a gene, or a complex averaged over its genes), standardised once
         sides, side1, side2 = _gene_pair_sides(counts, gene_pairs_sig_ind, mean)

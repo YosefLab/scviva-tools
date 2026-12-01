@@ -75,6 +75,30 @@ def library_size_from_obs(adata, umi_counts_obs_key, cells=None):
     return np.asarray(num_umi, dtype=np.float64)
 
 
+def warn_unstandardized_none_model(model, values, context):
+    """Warn that ``model="none"`` is given values that are not standardized.
+
+    The ``"none"`` model does no centering: the parametric statistics take every gene to have
+    mean 0 and variance 1 already. On counts or other non-negative values their Z-scores are
+    not calibrated (unstructured Poisson data gives Z around +100 and every gene or gene pair
+    significant). Non-negative values cannot be standardized, which is what is checked.
+    """
+    if model not in (None, "none") or values.shape[0] == 0 or values.shape[-1] == 0:
+        return
+    if float(values.min()) < 0 or float(values.max()) == 0:
+        return
+    import warnings
+
+    warnings.warn(
+        f'{context}: model="none" assumes values standardized per gene (mean 0, variance 1), '
+        "but the values are non-negative (counts or normalized expression). The parametric "
+        "Z-scores and p-values are not calibrated for such values. Use a count model "
+        '("danb", "normal" or "bernoulli") on counts, or the permutation (non-parametric) test.',
+        UserWarning,
+        skip_file_prefixes=(_SCVIVA_DIR,),
+    )
+
+
 def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
     """Warn that ``num_umi`` is the sum over a restricted set of analysed genes.
 

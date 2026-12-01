@@ -15,6 +15,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
     warn_restricted_num_umi,
+    warn_unstandardized_none_model,
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
@@ -477,6 +478,7 @@ def run_cell_communication_analysis(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_cell_communication")
 
         counts_1, counts_2 = _pair_counts(counts, gene_pairs_ind, mean)
 
@@ -979,6 +981,7 @@ def compute_interacting_cell_scores(
         )
         counts = torch.tensor(counts, dtype=stats_dtype(device), device=device)
         num_umi = library_size_tensor(adata, counts, cells, device)
+        warn_unstandardized_none_model(model, counts, "compute_interacting_cell_scores")
 
         counts_1, counts_2 = _pair_counts(counts, gene_pairs_sig_ind, mean)
 

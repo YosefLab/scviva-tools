@@ -860,6 +860,10 @@ class HarremanHotspotAccessor:
             "Deprecated alias for ``ha.vs.integrate_vision_hotspot_results``, kept for "
             "backward compatibility with code written before it moved to ``ha.vs``."
         ),
+        deprecated=(
+            "ha.hs.integrate_vision_hotspot_results is deprecated and will be removed; use "
+            "ha.vs.integrate_vision_hotspot_results."
+        ),
     )
     del _HS
 

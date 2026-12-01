@@ -18,6 +18,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
     warn_restricted_num_umi,
+    warn_unstandardized_none_model,
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
@@ -99,7 +100,10 @@ def compute_local_autocorrelation(
         ligand-receptor database.
     model : {"danb", "bernoulli", "normal", "none"}
         Normalization model to use for centering gene expression. Required: the default
-        `None` raises a `ValueError`.
+        `None` raises a `ValueError`. `"danb"`, `"normal"` and `"bernoulli"` are count
+        models. `"none"` does no centering and is only valid for values already standardized
+        per gene (mean 0, variance 1): on counts its Z-scores are not calibrated, and a
+        `UserWarning` is emitted.
     genes : list, optional
         List of gene names to include in the analysis. If `None`, all genes are used or
         selected via metabolic/pathway filters.
@@ -202,6 +206,7 @@ def compute_local_autocorrelation(
 
     counts = counts[~mask]
     genes = genes[~mask]
+    warn_unstandardized_none_model(model, counts, "compute_local_autocorrelation")
 
     # UMI counts. Without umi_counts_obs_key this is the sum over the analysed genes only,
     # which differs from the full library size when the genes are restricted.

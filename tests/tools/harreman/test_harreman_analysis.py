@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import warnings
 from unittest.mock import MagicMock, patch
 
 import numba
@@ -1034,3 +1035,16 @@ def test_setup_use_gpu_param_forwarded(adata_spatial, monkeypatch):
         ha.setup(compute_neighbors_on_key="spatial", n_neighbors=5, use_gpu=False)
     _, kwargs = mock_knn.call_args
     assert kwargs.get("use_gpu") is False
+
+
+def test_hotspot_alias_of_integrate_vision_hotspot_results_is_deprecated(adata_spatial):
+    ha = HarremanAnalysis(adata_spatial)
+    target = "scviva.tools.harreman.vision.integrate_vision_hotspot_results"
+    with patch(target) as mock_integrate:
+        with pytest.warns(FutureWarning, match="ha.vs.integrate_vision_hotspot_results"):
+            ha.hs.integrate_vision_hotspot_results(cor_method="spearman")
+        mock_integrate.assert_called_once_with(adata_spatial, cor_method="spearman")
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ha.vs.integrate_vision_hotspot_results()  # the supported accessor does not warn

@@ -48,6 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `model="none"` (no centering) now emits a `UserWarning` when the values are non-negative, in
+  `compute_local_autocorrelation` and in the parametric tests of the four cell-communication
+  functions. That model takes every gene as already standardized (mean 0, variance 1); on counts
+  its parametric Z-scores are not calibrated (unstructured Poisson data: Z around +100, every gene
+  pair significant). Results are unchanged.
+- `ha.hs.integrate_vision_hotspot_results`, documented as a deprecated alias of
+  `ha.vs.integrate_vision_hotspot_results`, now emits a `FutureWarning`.
+- The `vision` extra installs `ete3` (trees for `compute_knn_graph(tree=...)`) on Python < 3.13
+  only: `ete3` does not import on 3.13. Any tree object with its node interface can be passed.
 - `scviva.tl.vision.find_knn` (and so `VisionAnalysis.setup`) searches latent spaces of up to 3
   dimensions, such as spatial coordinates, exactly: the tree search is faster there than
   pynndescent (30k cells in 2-D, K=173: 0.4 s vs 1.5 s) and needs no numba compilation. Higher
@@ -59,9 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column, one entry per cell, that nothing read).
 - The permutation tests of `compute_cell_communication`, `compute_interacting_cell_scores` and
   `compute_ct_cell_communication` are faster, mostly on CPU: the spatial weights are held as CSR
-  (CPU sparse products were 5-10x slower in COO), and a permutation takes two sparse products
-  instead of four. 30k cells, 60 gene pairs, CPU: `compute_cell_communication` (`M=1000`)
-  42 s -> 8 s, `compute_interacting_cell_scores` (`M=1000`) 53 s -> 16 s,
+  (CPU sparse products were 5-10x slower in COO), a permutation takes two sparse products
+  instead of four, and metabolite scores are summed in one pass. 30k cells, 60 gene pairs,
+  CPU: `compute_cell_communication` (`M=1000`)
+  42 s -> 8 s, `compute_interacting_cell_scores` (`M=1000`) 53 s -> 11 s,
   `compute_ct_cell_communication` (25 cell-type pairs, `M=200`) 12 s -> 5 s; on GPU 2.8 -> 1.8 s,
   2.6 -> 1.7 s and 1.1 -> 0.9 s. Results match to round-off. The per-permutation scores
   `uns["ccc_results"]["np"]["gp"|"m"]["perm_cs_a"|"perm_cs_b"]`, which nothing read, are no longer
