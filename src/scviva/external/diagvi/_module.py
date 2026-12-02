@@ -80,11 +80,7 @@ def _resolve_classifier_logits(
 
 
 def _logitnorm_loss(logits: torch.Tensor, y: torch.Tensor, tau: float) -> torch.Tensor:
-    """LogitNorm loss (Wei et al., ICML 2022, eq. 4): cross-entropy of ``f / (tau * ||f||_2)``.
-
-    The L2 norm of each row of ``logits`` is clamped at 1e-7 to avoid division by zero.
-    Mean over cells.
-    """
+    """LogitNorm loss (Wei et al., ICML 2022, eq. 4): cross-entropy of ``f / (tau * ||f||_2)``."""
     norm = logits.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-7)
     return F.cross_entropy(logits / (norm * tau), y, reduction="mean")
 
@@ -127,25 +123,13 @@ class DIAGVAE(BaseModuleClass):
         Dropout rate for encoders.
     classification_loss
         Loss of the semi-supervised classifiers on labelled cells. One of:
-
-        * ``"logitnorm"`` (default): LogitNorm (Wei et al., ICML 2022, arXiv:2205.09310,
-          eq. 4), the cross-entropy of ``f / (logitnorm_tau * ||f||_2)`` on the classifier
-          logits ``f``. The loss cannot be lowered by growing the logit norm, which bounds the
-          margin the classifier can enforce on the latent space. Always uses logits.
-        * ``"ce"``: cross-entropy. With ``classifier_logits=False`` (the default for
-          ``"ce"``) the classifiers end in a softmax and ``cross_entropy`` is applied to their
-          probabilities (a second softmax). This reproduces the loss of earlier releases
-          exactly.
+        * ``"logitnorm"`` (default)
+        * ``"ce"``: cross-entropy
     logitnorm_tau
         Temperature ``tau`` of the LogitNorm loss. Must be > 0. Only used with
         ``classification_loss="logitnorm"``.
     classifier_logits
-        Whether the classifiers return logits (no final softmax). ``None`` (default) means
-        ``True`` for ``"logitnorm"`` and ``False`` for ``"ce"``. ``classification_loss="ce"``
-        with ``classifier_logits=True`` is plain cross-entropy on logits (no double softmax).
-        Removing the double softmax strengthens the classification gradient on the latent
-        space, so ``lam_class`` (of the training plan) may need lowering; at the default
-        ``lam_class=5`` it can collapse the cross-modal alignment.
+        Whether the classifiers return logits (no final softmax).
     """
 
     def __init__(

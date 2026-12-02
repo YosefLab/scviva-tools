@@ -75,19 +75,13 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
     dropout_rate
         Dropout rate for neural networks.
     classification_loss
-        Loss of the semi-supervised classifiers on labelled cells: ``"logitnorm"`` (default;
-        LogitNorm, Wei et al., ICML 2022, arXiv:2205.09310) or ``"ce"`` (cross-entropy).
+        Loss of the semi-supervised classifiers on labelled cells: ``"logitnorm"`` (default) or ``"ce"`` (cross-entropy).
         Pass ``"ce"`` to reproduce models trained before LogitNorm became the default. See
         :class:`~scviva.external.diagvi._module.DIAGVAE`.
     logitnorm_tau
         Temperature of the LogitNorm loss, > 0. Only used with ``classification_loss="logitnorm"``.
     classifier_logits
-        Whether the classifiers return logits. ``None`` (default) means ``True`` for
-        ``"logitnorm"`` and ``False`` for ``"ce"``. With ``classification_loss="ce"`` and
-        ``classifier_logits=False`` the classifiers end in a softmax and ``cross_entropy`` is
-        applied to probabilities (a double softmax): the loss of earlier releases.
-        ``classification_loss="ce"`` with ``classifier_logits=True`` is plain cross-entropy on
-        logits; its class gradient is stronger, so ``lam_class`` may need lowering.
+        Whether the classifiers return logits.
     **model_kwargs
         Additional keyword arguments for :class:`~scviva.external.diagvi._module.DIAGVAE`.
 
@@ -693,8 +687,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             each modality's result to a cupy array (requires ``pip install cuml``).
         give_mean
             If ``False`` (default), return one sample from each cell's posterior over
-            its latent, drawn with the global torch random state (set
-            ``scvi.settings.seed`` first for a reproducible draw). If ``True``, return the
+            its latent, drawn with the global torch random state. If ``True``, return the
             posterior mean.
 
         Returns
