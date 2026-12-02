@@ -27,6 +27,18 @@ _Method = Literal["wilcoxon"] | None
 _CorrMethod = Literal["benjamini-hochberg", "bonferroni"]
 
 
+def _rank_sum_auc(rank_sum: np.ndarray, n: int, m: int) -> np.ndarray:
+    """AUC of a group of *n* cells vs *m* others from the group's rank sum: U / (n * m).
+
+    ``U = rank_sum - n (n + 1) / 2`` is the Mann-Whitney U statistic, so the AUC lies in
+    [0, 1] (1: every cell of the group ranks above every other cell, 0.5: no difference).
+    An empty group or reference gives 0.5, as in R VISION.
+    """
+    if n == 0 or m == 0:
+        return np.full(np.shape(rank_sum), 0.5)
+    return (rank_sum - n * (n + 1) / 2.0) / (n * m)
+
+
 def _select_top_n(scores: np.ndarray, n_top: int) -> np.ndarray:
     """Return the indices of the *n_top* largest values in *scores*.
 
@@ -141,7 +153,7 @@ def _get_mean_var(X) -> tuple[np.ndarray, np.ndarray]:
     Notes
     -----
     This is a local, independent copy kept separate from
-    :func:`~._normalization._get_mean_var` (which uses ``ddof=1``); the two
+    ``_get_mean_var`` of ``scviva.tools.vision._utils`` (which uses ``ddof=1``); the two
     are not interchangeable and this one is used only within this module,
     matching the original vendored visionpy implementation.
 
@@ -192,6 +204,10 @@ class _RankGenes:
         Key in ``adata.layers`` to use instead of ``adata.X`` / ``adata.raw.X``.
     comp_pts : bool, default False
         Also compute the fraction of cells expressing each gene per group.
+    log_transformed : bool, default True
+        Whether the data are log1p-transformed expression. If ``False``,
+        ``logfoldchanges`` holds the difference of the group means instead of
+        a log2 fold change.
     """
 
     def __init__(
@@ -203,7 +219,9 @@ class _RankGenes:
         use_raw: bool = True,
         layer: str | None = None,
         comp_pts: bool = False,
+        log_transformed: bool = True,
     ):
+        self.log_transformed = log_transformed
         if "log1p" in adata.uns and adata.uns["log1p"]["base"] is not None:
             self.expm1_func = lambda x: np.expm1(x * np.log(adata.uns["log1p"]["base"]))
         else:
@@ -254,10 +272,6 @@ class _RankGenes:
         self.pts_rest = None
 
         self.stats = None
-
-        # for logreg only
-        self.grouping_mask = adata.obs[groupby].isin(self.groups_order)
-        self.grouping = adata.obs.loc[self.grouping_mask, groupby]
 
     def _basic_stats(self) -> None:
         """Populate per-group (and per-reference) means, variances and pts."""
@@ -351,13 +365,14 @@ class _RankGenes:
 
                 # Calculate rank sums for each chunk for the current mask
                 for ranks, left, right in _ranks(self.X, mask, mask_rest):
-                    scores[left:right] = np.sum(ranks.iloc[0:n_active, :])
+                    scores[left:right] = ranks.iloc[0:n_active, :].to_numpy().sum(axis=0)
                     if tie_correct:
                         T[left:right] = _tiecorrect(ranks)
 
                 std_dev = np.sqrt(T * n_active * m_active * (n_active + m_active + 1) / 12.0)
 
-                z_scores = (scores - (n_active * ((n_active + m_active + 1) / 2.0))) / std_dev
+                with np.errstate(divide="ignore", invalid="ignore"):  # constant genes: 0 / 0
+                    z_scores = (scores - (n_active * ((n_active + m_active + 1) / 2.0))) / std_dev
                 z_scores[np.isnan(z_scores)] = 0
 
                 # Continuity correction, matching R VISION's matrix_wilcox /
@@ -372,8 +387,10 @@ class _RankGenes:
                 z_cc = -np.abs(z_scores) + cc
                 pvals = np.minimum(2 * stats.distributions.norm.cdf(z_cc), 1.0)
 
-                # auc
-                auc = scores / (n_active * m_active)
+                # AUC = U / (n * m) with U = R - n (n + 1) / 2 the Mann-Whitney U of the
+                # group (scipy.stats.mannwhitneyu), as R VISION's matrix_wilcox
+                # (Utilities.R:186-191: AUC = u1 / (n1 * n2), 0.5 for an empty group)
+                auc = _rank_sum_auc(scores, n_active, m_active)
 
                 yield group_index, auc, pvals
         # If no reference group exists,
@@ -390,7 +407,7 @@ class _RankGenes:
             for ranks, left, right in _ranks(self.X):
                 # sum up adjusted_ranks to calculate W_m,n
                 for imask, mask in enumerate(self.groups_masks):
-                    scores[imask, left:right] = np.sum(ranks.iloc[mask, :])
+                    scores[imask, left:right] = ranks.iloc[mask, :].to_numpy().sum(axis=0)
                     if tie_correct:
                         T[imask, left:right] = _tiecorrect(ranks)
 
@@ -404,9 +421,10 @@ class _RankGenes:
 
                 std_dev = np.sqrt(T_i * n_active * (n_cells - n_active) * (n_cells + 1) / 12.0)
 
-                z_scores[group_index, :] = (
-                    scores[group_index, :] - (n_active * (n_cells + 1) / 2.0)
-                ) / std_dev
+                with np.errstate(divide="ignore", invalid="ignore"):  # constant genes: 0 / 0
+                    z_scores[group_index, :] = (
+                        scores[group_index, :] - (n_active * (n_cells + 1) / 2.0)
+                    ) / std_dev
                 z_scores[group_index, np.isnan(z_scores[group_index, :])] = 0
 
                 # Continuity correction -- see the with-reference branch above.
@@ -414,8 +432,8 @@ class _RankGenes:
                     cc = np.where(std_dev > 0, 0.5 / std_dev, 0.0)
                 z_cc = -np.abs(z_scores[group_index, :]) + cc
                 pvals = np.minimum(2 * stats.distributions.norm.cdf(z_cc), 1.0)
-                # auc
-                auc = scores[group_index, :] / (n_active * (n_cells - n_active))
+                # AUC -- see the with-reference branch above
+                auc = _rank_sum_auc(scores[group_index, :], n_active, n_cells - n_active)
 
                 yield group_index, auc, pvals
 
@@ -433,11 +451,7 @@ class _RankGenes:
         Parameters
         ----------
         method : {"wilcoxon"} or None
-            Statistical test to run. Only ``"wilcoxon"`` is implemented;
-            ``"t-test"``, ``"t-test_overestim_var"`` and ``"logreg"`` are
-            dispatched to methods that are not defined on this class and
-            will raise ``AttributeError`` (matching the upstream vendored
-            behaviour, where only the Wilcoxon path is implemented).
+            Statistical test to run. Only ``"wilcoxon"`` is implemented.
         corr_method : {"benjamini-hochberg", "bonferroni"}, default "benjamini-hochberg"
             Multiple-testing correction applied to the p-values.
         n_genes_user : int or None, default None
@@ -448,14 +462,11 @@ class _RankGenes:
         tie_correct : bool, default False
             Passed through to :meth:`wilcoxon`.
         **kwds
-            Passed through to the underlying test method.
+            Ignored (accepted for compatibility with scanpy's signature).
         """
-        if method in {"t-test", "t-test_overestim_var"}:
-            generate_test_results = self.t_test(method)
-        elif method == "wilcoxon":
-            generate_test_results = self.wilcoxon(tie_correct)
-        elif method == "logreg":
-            generate_test_results = self.logreg(**kwds)
+        if method != "wilcoxon":
+            raise ValueError("Only the Wilcoxon test is implemented.")
+        generate_test_results = self.wilcoxon(tie_correct)
 
         self.stats = None
 
@@ -498,10 +509,17 @@ class _RankGenes:
                     mean_rest = self.means_rest[group_index]
                 else:
                     mean_rest = self.means[self.ireference]
-                foldchanges = (self.expm1_func(mean_group) + 1e-9) / (
-                    self.expm1_func(mean_rest) + 1e-9
-                )  # add small value to remove 0's
-                self.stats[group_name, "logfoldchanges"] = np.log2(foldchanges[global_indices])
+                if self.log_transformed:
+                    foldchanges = (self.expm1_func(mean_group) + 1e-9) / (
+                        self.expm1_func(mean_rest) + 1e-9
+                    )  # add small value to remove 0's
+                    self.stats[group_name, "logfoldchanges"] = np.log2(foldchanges[global_indices])
+                else:
+                    # The fold change above needs log1p-transformed expression. The
+                    # difference of the means is defined for values of any sign.
+                    self.stats[group_name, "logfoldchanges"] = (mean_group - mean_rest)[
+                        global_indices
+                    ]
 
         if n_genes_user is None:
             self.stats.index = self.var_names
@@ -523,12 +541,13 @@ def rank_genes_groups(
     corr_method: _CorrMethod = "benjamini-hochberg",
     tie_correct: bool = False,
     layer: str | None = None,
+    log_transformed: bool = True,
     **kwds,
 ) -> AnnData | None:
     """
     Rank genes for characterizing groups.
 
-    Expects logarithmized data.
+    Expects logarithmized data, unless ``log_transformed=False``.
 
     Parameters
     ----------
@@ -567,13 +586,16 @@ def rank_genes_groups(
     copy
         If `True`, operate on and return a copy of `adata`; otherwise modify
         `adata` in place and return `None`.
+    log_transformed
+        Whether the data are log1p-transformed expression (default). Set to
+        `False` for other data, such as signature scores, which can be
+        negative: `logfoldchanges` then holds the difference of the group
+        means (mean of the group minus mean of the reference) instead of a
+        log2 fold change, which is not defined for such data.
     **kwds
         Accepted for compatibility with scanpy's signature. The legacy
         ``only_positive`` key is honoured (as the inverse of ``rankby_abs``);
         other keys are ignored by the Wilcoxon test.
-        For instance, you can pass `penalty='l1'` to try to come up with a
-        minimal set of genes that are good predictors (sparse solution meaning
-        few non-zero fitted coefficients).
 
     Returns
     -------
@@ -581,14 +603,16 @@ def rank_genes_groups(
         Structured array to be indexed by group id storing the gene
         names. Ordered according to scores.
     **scores** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
-        Structured array to be indexed by group id storing the z-score
-        underlying the computation of a p-value for each gene for each
-        group. Ordered according to scores.
+        Structured array to be indexed by group id storing, for each gene
+        and group, the Wilcoxon AUC (Mann-Whitney ``U / (n_group * n_reference)``,
+        in [0, 1], 0.5 = no difference), as R VISION. Ordered according to
+        scores.
     **logfoldchanges** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
         Structured array to be indexed by group id storing the log2
         fold change for each gene for each group. Ordered according to
-        scores. Only provided if method is 't-test' like.
+        scores.
         Note: this is an approximation calculated from mean-log values.
+        With `log_transformed=False`, the difference of the group means.
     **pvals** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
         p-values.
     **pvals_adj** : structured `np.ndarray` (`.uns['rank_genes_groups']`)
@@ -649,11 +673,14 @@ def rank_genes_groups(
         "use_raw": use_raw,
         "layer": layer,
         "corr_method": corr_method,
+        "log_transformed": log_transformed,
     }
 
-    test_obj = _RankGenes(adata, groups_order, groupby, reference, use_raw, layer, pts)
+    test_obj = _RankGenes(
+        adata, groups_order, groupby, reference, use_raw, layer, pts, log_transformed
+    )
 
-    if check_nonnegative_integers(test_obj.X) and method != "logreg":
+    if log_transformed and check_nonnegative_integers(test_obj.X):
         logg.warning(
             "It seems you use rank_genes_groups on the raw count data. "
             "Please logarithmize your data before calling rank_genes_groups."
@@ -703,13 +730,9 @@ def rank_genes_groups(
             f"added to `.uns[{key_added!r}]`\n"
             "    'names', sorted np.recarray to be indexed by group ids\n"
             "    'scores', sorted np.recarray to be indexed by group ids\n"
-            + (
-                "    'logfoldchanges', sorted np.recarray to be indexed by group ids\n"
-                "    'pvals', sorted np.recarray to be indexed by group ids\n"
-                "    'pvals_adj', sorted np.recarray to be indexed by group ids"
-                if method in {"t-test", "t-test_overestim_var", "wilcoxon"}
-                else ""
-            )
+            "    'logfoldchanges', sorted np.recarray to be indexed by group ids\n"
+            "    'pvals', sorted np.recarray to be indexed by group ids\n"
+            "    'pvals_adj', sorted np.recarray to be indexed by group ids"
         ),
     )
     return adata if copy else None

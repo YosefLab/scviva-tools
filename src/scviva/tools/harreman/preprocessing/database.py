@@ -14,7 +14,11 @@ IMPORT_METAB_KEY = "IMPORT"
 EXPORT_METAB_KEY = "EXPORT"
 BOTH_METAB_KEY = "IMPORT_EXPORT"
 CELLCHAT_DB_DIR = "CellChatDB"
-HARREMAN_DB_DIR = "HarremanDB"
+# Versioned remote folder: earlier releases keep loading the files under HarremanDB/.
+HARREMAN_DB_DIR = "HarremanDB/v2"
+IMPORT_GENES_COL = "Import_genes"
+EXPORT_GENES_COL = "Export_genes"
+EMPTY_GENES = "-"
 
 
 def extract_interaction_db(
@@ -24,6 +28,7 @@ def extract_interaction_db(
     database: Literal["transporter", "LR", "both"] | None = None,
     extracellular_only: bool | None = True,
     verbose: bool | None = False,
+    use_directionality: bool = False,
 ) -> None:
     """Extract the metabolite transporter or ligand-receptor (LR) database from .csv files.
 
@@ -41,6 +46,9 @@ def extract_interaction_db(
         Whether to restrict the communication inference to extracellular metabolites.
     verbose
         Whether to print progress and status messages.
+    use_directionality
+        Whether to label transporter genes as importers/exporters using the GEM-derived
+        direction columns of HarremanDB (see :func:`extract_transporter_info`).
 
     Returns
     -------
@@ -68,7 +76,13 @@ def extract_interaction_db(
         df_list.append(lr_data)
 
     if database in ["transporter", "both"]:
-        metab_dict = extract_transporter_info(adata, species, extracellular_only, var_names=index)
+        metab_dict = extract_transporter_info(
+            adata,
+            species,
+            extracellular_only,
+            var_names=index,
+            use_directionality=use_directionality,
+        )
         metab_data = build_transporter_matrix(index, metab_dict)
         df_list.append(metab_data)
 
@@ -134,11 +148,18 @@ def extract_transporter_info(
     import_suffix: str = "(_imp|_import)",
     verbose: bool = False,
     var_names: pd.Index | None = None,
+    use_directionality: bool = False,
 ) -> dict[str, dict[str, list[str]]]:
     """Read csv file to extract the metabolite database.
 
     Parameters
     ----------
+    use_directionality
+        Use the ``Import_genes`` / ``Export_genes`` columns of HarremanDB (transport
+        direction derived from genome-scale metabolic models) to label genes as importers
+        or exporters. Genes with evidence for both directions, or without direction
+        information, are treated as bidirectional. If ``False``, all genes are
+        bidirectional.
     var_names
         Gene names to test membership against. Defaults to
         ``adata.var_names``; pass ``adata.raw.var_names`` when the caller is
@@ -150,7 +171,8 @@ def extract_transporter_info(
     if var_names is None:
         var_names = adata.var_names
     var_set = set(var_names)  # see the note in extract_lr_pairs
-    cache = pooch.os_cache("scvi_harreman")
+    # Separate cache subfolder so files from different database versions never collide.
+    cache = f"{pooch.os_cache('scvi_harreman')}/{HARREMAN_DB_DIR}"
 
     filenames = {
         "extracellular": pooch.retrieve(
@@ -180,6 +202,17 @@ def extract_transporter_info(
     df = pd.read_csv(filenames["extracellular" if extracellular_only else "all"], index_col=0)
     heterodimer_info = pd.read_csv(filenames["heterodimer"], index_col=0)
     df["Metabolite"] = df["Metabolite"].str.replace("/", "_", regex=False)
+    # Optional GEM-derived direction columns. Empty cells would become NaN, which
+    # AnnData cannot write to h5ad inside `uns`, so normalize them to the placeholder.
+    direction_cols = [c for c in (IMPORT_GENES_COL, EXPORT_GENES_COL) if c in df.columns]
+    for col in direction_cols:
+        df[col] = df[col].fillna(EMPTY_GENES)
+    has_directionality = len(direction_cols) == 2
+    if use_directionality and not has_directionality:
+        raise ValueError(
+            "`use_directionality=True` requires a HarremanDB file with "
+            f"'{IMPORT_GENES_COL}' and '{EXPORT_GENES_COL}' columns."
+        )
 
     pattern_import = compile(r"(\S+)" + import_suffix + "$")
     pattern_export = compile(r"(\S+)" + export_suffix + "$")
@@ -189,8 +222,7 @@ def extract_transporter_info(
         metabolite, genes_str = row["Metabolite"], row["Gene"]
         if not genes_str:
             continue
-        genes = [g.strip() for g in genes_str.split("/") if g.strip()]
-        genes = sorted(set(genes))
+        genes = sorted(_split_genes(genes_str))
         m = metabolite.lower()
         match_import = match(pattern_import, m)
         match_export = match(pattern_export, m)
@@ -203,7 +235,23 @@ def extract_transporter_info(
         metab_dict.setdefault(
             name, {IMPORT_METAB_KEY: [], EXPORT_METAB_KEY: [], BOTH_METAB_KEY: []}
         )
-        metab_dict[name][direction] = [g for g in genes if g in var_set]
+        genes = [g for g in genes if g in var_set]
+        if use_directionality and direction == BOTH_METAB_KEY:
+            # Genes with only import (export) evidence are importers (exporters); genes
+            # with evidence for both directions, or without direction info, stay bidirectional.
+            importers = _split_genes(row[IMPORT_GENES_COL])
+            exporters = _split_genes(row[EXPORT_GENES_COL])
+            metab_dict[name][IMPORT_METAB_KEY] = [
+                g for g in genes if g in importers and g not in exporters
+            ]
+            metab_dict[name][EXPORT_METAB_KEY] = [
+                g for g in genes if g in exporters and g not in importers
+            ]
+            metab_dict[name][BOTH_METAB_KEY] = [
+                g for g in genes if (g in importers) == (g in exporters)
+            ]
+        else:
+            metab_dict[name][direction] = genes
 
     adata.uns["metabolite_database"] = df
     adata.uns["heterodimer_info"] = heterodimer_info
@@ -213,6 +261,13 @@ def extract_transporter_info(
     adata.uns["import_export"] = build_metabolite_df(metab_dict, BOTH_METAB_KEY)
 
     return metab_dict
+
+
+def _split_genes(genes_str) -> set[str]:
+    """Split a ``" / "``-separated gene string (``"-"`` or NaN means no genes)."""
+    if not isinstance(genes_str, str) or genes_str.strip() == EMPTY_GENES:
+        return set()
+    return {g.strip() for g in genes_str.split("/") if g.strip()}
 
 
 def build_metabolite_df(metab_dict, key):

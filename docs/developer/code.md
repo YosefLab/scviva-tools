@@ -77,4 +77,4 @@ src/scviva/
     └── _device.py
 ```
 
-Plotting functions live under `plotting/`, not inline in `model/`/`tools/` code. Model mixins and tool accessor classes expose thin `.plot_*()`/`.plot()` methods that delegate to a function in `plotting/` — see `SpatialDeconvolutionMixin.plot_cell_type_map` or `HarremanAnalysis.local_correlation_plot` for the pattern.
+Plotting functions live under `plotting/`, not inline in `model/`/`tools/` code. Model mixins and tool accessor classes expose thin `.plot_*()`/`.plot()` methods that delegate to a function in `plotting/` — see `SpatialDeconvolutionMixin.plot_cell_type_map` or `HarremanAnalysis.pl.local_correlation_plot` (the `pl` accessor) for the pattern.

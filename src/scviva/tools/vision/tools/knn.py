@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+# Data with at most this many dimensions is searched exactly even when `exact=False`.
+_EXACT_MAX_DIMS = 3
+
+
 def find_knn(
     data: np.ndarray,
     K: int,
@@ -52,7 +56,8 @@ def find_knn(
         (matches R VISION's RANN output exactly, slower for large datasets).
         If ``False`` (default), use ``pynndescent`` when available for an
         approximate O(n log n) search, falling back to sklearn if the package
-        is not installed.
+        is not installed. Data with up to 3 dimensions is always searched
+        exactly, which is faster there.
 
     Returns
     -------
@@ -61,7 +66,9 @@ def find_knn(
     distances : ndarray of shape (n_cells, K)
         Euclidean distances to each of the K nearest neighbors.
     """
-    if not exact:
+    # Up to 3 dimensions (e.g. spatial coordinates) the exact tree search is faster than the
+    # approximate one (30k cells in 2-D, K=173: 0.4 s vs 1.5 s), which it replaces.
+    if not exact and data.shape[1] > _EXACT_MAX_DIMS:
         try:
             from pynndescent import NNDescent
 
@@ -164,6 +171,33 @@ def compute_knn_weights(
     weights = csr_matrix((vals, (rows, cols)), shape=(n_cells, n_cells))
     logger.info("KNN weight matrix built — nnz=%d.", weights.nnz)
     return weights
+
+
+def nearest_neighbors_from_weights(weights: csr_matrix, k: int) -> np.ndarray | None:
+    """The ``k`` nearest neighbors of every cell, read from a :func:`compute_knn_weights` graph.
+
+    The kernel decreases with distance, so the ``k`` largest weights of a row are its ``k``
+    nearest neighbors, nearest first. This saves a second neighbor search when a smaller
+    neighborhood of the same latent space is needed.
+
+    Returns
+    -------
+    ndarray of shape (n_cells, k), or ``None`` if a row has fewer than ``k`` neighbors.
+    """
+    weights = csr_matrix(weights)
+    counts = np.diff(weights.indptr)
+    if counts.size == 0 or counts.min() < k:
+        return None
+    if counts.min() == counts.max():
+        data = weights.data.reshape(-1, counts[0])
+        indices = weights.indices.reshape(-1, counts[0])
+        order = np.argsort(-data, axis=1, kind="stable")[:, :k]
+        return np.take_along_axis(indices, order, axis=1).astype(np.intp)
+    out = np.empty((weights.shape[0], k), dtype=np.intp)
+    for i, (start, end) in enumerate(zip(weights.indptr[:-1], weights.indptr[1:], strict=True)):
+        order = np.argsort(-weights.data[start:end], kind="stable")[:k]
+        out[i] = weights.indices[start:end][order]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +523,7 @@ def compute_knn_weights_anndata(
     ----------
     adata : AnnData
         Annotated data matrix.  Must have ``obsm_key`` in ``adata.obsm``
-        (e.g. produced by :func:`~visionpy.projections.compute_latent_space`).
+        (e.g. produced by :func:`~scviva.tools.vision.tools.projections.compute_latent_space`).
     obsm_key : str, optional
         Key in ``adata.obsm`` for the latent-space coordinates,
         by default ``"X_pca"``.

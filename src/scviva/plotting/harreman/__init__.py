@@ -7,6 +7,8 @@ from .plots import (
     plot_ct_interacting_cell_scores,
     plot_interacting_cell_scores,
     plot_interaction_module_correlation,
+    plot_sig_mod_correlation,
+    plot_sig_mod_enrichment,
 )
 
 __all__ = [
@@ -16,4 +18,6 @@ __all__ = [
     "plot_ct_interacting_cell_scores",
     "plot_interacting_cell_scores",
     "plot_interaction_module_correlation",
+    "plot_sig_mod_correlation",
+    "plot_sig_mod_enrichment",
 ]
