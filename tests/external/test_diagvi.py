@@ -237,6 +237,41 @@ def test_diagvi_get_imputed_values(adata_seq, adata_spatial):
     assert imputed2.shape[1] == adata_spatial.shape[1]
 
 
+def test_diagvi_graph_encoder_runs_only_when_needed(trained_model, monkeypatch):
+    """Latent and deterministic imputation do not re-encode the graph per minibatch.
+
+    Deterministic imputation encodes it once, and matches re-encoding it per minibatch.
+    """
+    model, adata_seq, adata_spatial = trained_model
+    module = model.module
+    original_encode = module.encode_graph
+    original_inference = module.inference
+    n_calls = []
+
+    def counting_encode(device):
+        n_calls.append(1)
+        return original_encode(device)
+
+    monkeypatch.setattr(module, "encode_graph", counting_encode)
+
+    model.get_latent_representation(batch_size=16)
+    assert len(n_calls) == 0
+
+    imputed = model.get_imputed_values(query_name="spatial", batch_size=16)
+    assert len(n_calls) == 1
+
+    # Reference: drop the precomputed graph so each minibatch encodes it again.
+    def per_batch_inference(*args, **kwargs):
+        for key in ("v_all", "mu_all", "logvar_all"):
+            kwargs.pop(key, None)
+        return original_inference(*args, **kwargs)
+
+    monkeypatch.setattr(module, "inference", per_batch_inference)
+    imputed_ref = model.get_imputed_values(query_name="spatial", batch_size=16)
+    assert len(n_calls) > 2
+    np.testing.assert_allclose(imputed, imputed_ref, rtol=1e-5, atol=1e-6)
+
+
 def test_diagvi_save_and_load_no_anndata(adata_seq, adata_spatial, tmp_path):
     model = make_model(adata_seq, adata_spatial)
     model.train(max_epochs=1, batch_size=16)
@@ -1039,9 +1074,9 @@ def test_lam_class_initialization_explicit(explicit_lam_class):
     mock_module = MockModule(semi_supervised=True)
     plan = DiagTrainingPlan(mock_module, lam_class=explicit_lam_class)
 
-    assert plan.lam_class == explicit_lam_class, (
-        f"Expected explicit lam_class={explicit_lam_class}, got {plan.lam_class}"
-    )
+    assert (
+        plan.lam_class == explicit_lam_class
+    ), f"Expected explicit lam_class={explicit_lam_class}, got {plan.lam_class}"
 
 
 def test_diagvi_training_with_loss_annealing(adata_seq, adata_spatial):
@@ -1401,9 +1436,9 @@ def test_classification_loss_excludes_unlabeled_cells(monkeypatch):
 
     assert seen_targets, "classifier cross_entropy was never called"
     for target in seen_targets:
-        assert not (target == unlabeled_index).any(), (
-            "cross_entropy was called with unlabeled_category cells as targets"
-        )
+        assert not (
+            target == unlabeled_index
+        ).any(), "cross_entropy was called with unlabeled_category cells as targets"
 
 
 # =============================================================================

@@ -169,44 +169,90 @@ def test_resolvi_prepare_data_matches_spatial_knn(batch_key):
         assert (true_sq <= kth_sq[:, None] * (1 + 1e-6) + atol).all()
 
 
-def test_resolvi_prepare_data_drops_self_neighbors(monkeypatch):
-    """A neighbor graph that stores each cell's zero distance to itself gives no self-neighbors.
+def test_resolvi_prepare_data_drops_self_neighbors_with_duplicate_coordinates(monkeypatch):
+    """Without rapids_singlecell, cells sharing coordinates are never their own neighbor.
 
-    scanpy stores these entries when it uses its approximate search (more than a few thousand
-    cells), and rapids_singlecell always does. They used to take the first neighbor slot.
+    The exact search returns each cell as one of its zero-distance neighbors, but not
+    necessarily in the first column when other cells share its coordinates, and not at all
+    when more than ``n_neighbors`` cells do.
     """
-    import scanpy
-    from scipy.sparse import csr_array, eye
     from sklearn.neighbors import NearestNeighbors
 
-    monkeypatch.setitem(sys.modules, "rapids_singlecell", None)  # force the scanpy path
-    original = scanpy.pp.neighbors
-
-    def neighbors_with_self(adata, **kwargs):
-        original(adata, **kwargs)
-        dist = adata.obsp["distances"].tocoo()
-        diag = eye(adata.n_obs, format="coo")
-        adata.obsp["distances"] = csr_array(
-            (
-                np.concatenate([np.zeros(adata.n_obs), dist.data]),  # explicit zero diagonal
-                (np.concatenate([diag.row, dist.row]), np.concatenate([diag.col, dist.col])),
-            ),
-            shape=dist.shape,
-        )
-
-    monkeypatch.setattr(scanpy.pp, "neighbors", neighbors_with_self)
+    monkeypatch.setitem(sys.modules, "rapids_singlecell", None)  # force the sklearn path
 
     k = 10
     adata = synthetic_iid()
-    coords = np.random.default_rng(0).random((adata.n_obs, 2))
+    rng = np.random.default_rng(0)
+    coords = rng.random((adata.n_obs, 2))
+    coords[:5] = coords[0]  # a few cells on top of each other
+    coords[5 : 5 + 2 * k] = coords[5]  # more than k cells on top of each other
     adata.obsm["X_spatial"] = coords.copy()
     ResolVI.setup_anndata(adata, prepare_data=True, prepare_data_kwargs={"n_neighbors": k})
 
     ind = adata.obsm["index_neighbor"]
+    dist = adata.obsm["distance_neighbor"]
+    assert ind.shape == (adata.n_obs, k)
     assert (ind != np.arange(adata.n_obs)[:, None]).all()
-    assert (adata.obsm["distance_neighbor"] > 0).all()
-    _, true_ind = NearestNeighbors(n_neighbors=k).fit(coords).kneighbors()
-    np.testing.assert_array_equal(np.sort(ind, axis=1), np.sort(true_ind, axis=1))
+    assert all(len(np.unique(row)) == k for row in ind)
+    true_sq = ((coords[ind] - coords[:, None, :]) ** 2).sum(-1)
+    np.testing.assert_allclose(dist, true_sq, atol=1e-12)
+    # every stored neighbor is within the true k-th nearest distance (excluding the cell)
+    knn_dist, _ = NearestNeighbors(n_neighbors=k).fit(coords).kneighbors()
+    assert (true_sq <= knn_dist[:, -1:] ** 2 + 1e-12).all()
+
+
+def test_resolvi_skip_neighbors_matches_loading_them(monkeypatch):
+    """Skipping the neighbors leaves the corrected model unchanged, and they are skipped.
+
+    ``model_corrected`` has no diffusion from the neighbors. Replaying it on one guide sample
+    must give the same cell-type prediction and rate with and without loading the neighbors.
+    (Seeded end-to-end calls are not comparable: loading the neighbors also samples their
+    latents, which shifts the random stream.)
+    """
+    from pyro import poutine
+
+    adata = _prepare_adata_with_neighbors()
+    ResolVI.setup_anndata(adata, labels_key="labels")
+    model = ResolVI(adata, semisupervised=True)
+    model.train(max_epochs=1)
+    module = model.module
+    module.eval()
+
+    tensors = next(iter(model._make_data_loader(adata=adata, batch_size=64)))
+    _, with_n = module._get_fn_args_from_batch(tensors, load_neighbors=True)
+    _, without_n = module._get_fn_args_from_batch(tensors, load_neighbors=False)
+    assert with_n["x_n"] is not None
+    assert without_n["x_n"] is None
+
+    guide_trace = poutine.trace(module.guide).get_trace(**with_n)
+    traces = [
+        poutine.trace(poutine.replay(module.model_corrected, guide_trace)).get_trace(**kwargs)
+        for kwargs in (with_n, without_n)
+    ]
+    for site in ("probs_prediction", "px_rate"):
+        np.testing.assert_allclose(
+            traces[0].nodes[site]["value"].detach().cpu().numpy(),
+            traces[1].nodes[site]["value"].detach().cpu().numpy(),
+            rtol=1e-6,
+        )
+
+    # predict and get_neighbor_abundance build their minibatches without the neighbors.
+    loaded = []
+    original = module._get_fn_args_from_batch
+
+    def spy(tensors, load_neighbors=None):
+        args = original(tensors, load_neighbors)
+        loaded.append(args[1]["x_n"] is not None)
+        return args
+
+    monkeypatch.setattr(module, "_get_fn_args_from_batch", spy)
+    pred = model.predict(soft=True, num_samples=2)
+    assert pred.shape == (adata.n_obs, 3)
+    abundance = model.get_neighbor_abundance(return_numpy=True, batch_size=100)
+    assert abundance.shape[0] == adata.n_obs
+    assert not np.isnan(abundance).any()
+    assert loaded
+    assert not any(loaded)
 
 
 def test_resolvi_prepare_data_recomputes_legacy_cache():

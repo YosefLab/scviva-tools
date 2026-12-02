@@ -279,6 +279,7 @@ class DIAGVAE(BaseModuleClass):
         mu_all: torch.Tensor | None = None,
         logvar_all: torch.Tensor | None = None,
         deterministic: bool = False,
+        compute_graph: bool = True,
     ) -> dict[str, torch.Tensor]:
         """Run the inference (encoder and graph) step for a given modality.
 
@@ -296,6 +297,10 @@ class DIAGVAE(BaseModuleClass):
             Pre-computed graph encoder log-variances. Required when v_all is provided.
         deterministic
             Whether to use the mean instead of a sample.
+        compute_graph
+            Whether to compute the graph embeddings. They do not depend on ``x``, so callers
+            that only need the cell latent ``z`` can pass ``False`` to skip running the graph
+            encoder on every minibatch; the graph entries of the output are then ``None``.
 
         Returns
         -------
@@ -304,16 +309,18 @@ class DIAGVAE(BaseModuleClass):
         """
         library = torch.log(x.sum(1)).unsqueeze(1)
 
-        if v_all is None:
+        if v_all is None and compute_graph:
             v_all, mu_all, logvar_all = self.encode_graph(x.device)
 
-        if deterministic:
-            v_all = mu_all
-
-        graph = self.guidance_graph
-        v = v_all[getattr(graph, f"{mode}_indices")]
-        other_mode = [m for m in self.input_names if m != mode][0]
-        v_other_mod = v_all[getattr(graph, f"{other_mode}_indices")]
+        if v_all is None:
+            v = v_other_mod = None
+        else:
+            if deterministic:
+                v_all = mu_all
+            graph = self.guidance_graph
+            v = v_all[getattr(graph, f"{mode}_indices")]
+            other_mode = [m for m in self.input_names if m != mode][0]
+            v_other_mod = v_all[getattr(graph, f"{other_mode}_indices")]
 
         # Data inference
         if mode == self.input_names[0]:

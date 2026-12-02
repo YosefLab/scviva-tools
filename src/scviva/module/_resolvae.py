@@ -473,13 +473,10 @@ class RESOLVAEModel(PyroModule):
             # Autoencoder for all neighboring cells. Autoencoder is learned above.
 
             if x_n is None:
-                # Neighbors were not loaded (see ``RESOLVAE.skip_neighbors``). This is only
-                # valid when no counts diffuse in from them, as in ``model_corrected``.
-                if torch.any(diffusion_mixture_proportion != 0):
-                    raise ValueError(
-                        "Neighbor expression `x_n` is required unless "
-                        "`diffusion_mixture_proportion` is conditioned to zero."
-                    )
+                # Neighbors were not loaded (see ``RESOLVAE.skip_neighbors``): the counts
+                # diffusing in from them are left out, which is exact when the diffusion
+                # proportion is conditioned to zero, as in ``model_corrected``. The model is
+                # also traced unconditioned here, only to discover its sample sites.
                 px_rate_sum = true_mixture_proportion * px_rate
             else:
                 # sample from prior for neighboring cells (mode collapse when gradient used)
@@ -1313,8 +1310,10 @@ class RESOLVAE(PyroBaseModuleClass):
         Fetching and densifying the expression of all ``batch_size * n_neighbors`` neighbors,
         then encoding and decoding them, dominates the cost of a forward pass. Use this
         around code that only evaluates quantities that do not depend on the neighbors
-        (e.g. :meth:`model_corrected`, where no counts diffuse in from them). The model
-        raises if it is run with a non-zero diffusion proportion inside this context.
+        (e.g. :meth:`model_corrected`, where no counts diffuse in from them). Inside this
+        context the model leaves out the counts diffusing in from the neighbors, so sites
+        that depend on them (``px_rate_n``, ``mean_poisson`` of the full model) are not
+        valid.
         """
         previous = self._model._load_neighbors
         self._model._load_neighbors = False
