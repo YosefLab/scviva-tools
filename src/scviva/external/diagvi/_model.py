@@ -75,8 +75,9 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
     dropout_rate
         Dropout rate for neural networks.
     classification_loss
-        Loss of the semi-supervised classifiers on labelled cells: ``"logitnorm"`` (default) or ``"ce"`` (cross-entropy).
-        Pass ``"ce"`` to reproduce models trained before LogitNorm became the default. See
+        Loss of the semi-supervised classifiers on labelled cells: ``"logitnorm"`` (default)
+        or ``"ce"`` (cross-entropy). Pass ``"ce"`` to reproduce models trained before
+        LogitNorm became the default. See
         :class:`~scviva.external.diagvi._module.DIAGVAE`.
     logitnorm_tau
         Temperature of the LogitNorm loss, > 0. Only used with ``classification_loss="logitnorm"``.
