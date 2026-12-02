@@ -1074,9 +1074,9 @@ def test_lam_class_initialization_explicit(explicit_lam_class):
     mock_module = MockModule(semi_supervised=True)
     plan = DiagTrainingPlan(mock_module, lam_class=explicit_lam_class)
 
-    assert (
-        plan.lam_class == explicit_lam_class
-    ), f"Expected explicit lam_class={explicit_lam_class}, got {plan.lam_class}"
+    assert plan.lam_class == explicit_lam_class, (
+        f"Expected explicit lam_class={explicit_lam_class}, got {plan.lam_class}"
+    )
 
 
 def test_diagvi_training_with_loss_annealing(adata_seq, adata_spatial):
@@ -1436,9 +1436,9 @@ def test_classification_loss_excludes_unlabeled_cells(monkeypatch):
 
     assert seen_targets, "classifier cross_entropy was never called"
     for target in seen_targets:
-        assert not (
-            target == unlabeled_index
-        ).any(), "cross_entropy was called with unlabeled_category cells as targets"
+        assert not (target == unlabeled_index).any(), (
+            "cross_entropy was called with unlabeled_category cells as targets"
+        )
 
 
 # =============================================================================
