@@ -237,6 +237,72 @@ def test_diagvi_get_imputed_values(adata_seq, adata_spatial):
     assert imputed2.shape[1] == adata_spatial.shape[1]
 
 
+def test_diagvi_graph_encoder_runs_only_when_needed(trained_model, monkeypatch):
+    """Latent and deterministic imputation do not re-encode the graph per minibatch.
+
+    Deterministic imputation encodes it once, and matches re-encoding it per minibatch.
+    """
+    model, adata_seq, adata_spatial = trained_model
+    module = model.module
+    original_encode = module.encode_graph
+    original_inference = module.inference
+    n_calls = []
+
+    def counting_encode(device):
+        n_calls.append(1)
+        return original_encode(device)
+
+    monkeypatch.setattr(module, "encode_graph", counting_encode)
+
+    model.get_latent_representation(batch_size=16)
+    assert len(n_calls) == 0
+
+    imputed = model.get_imputed_values(query_name="spatial", batch_size=16)
+    assert len(n_calls) == 1
+
+    # Reference: drop the precomputed graph so each minibatch encodes it again.
+    def per_batch_inference(*args, **kwargs):
+        for key in ("v_all", "mu_all", "logvar_all"):
+            kwargs.pop(key, None)
+        return original_inference(*args, **kwargs)
+
+    monkeypatch.setattr(module, "inference", per_batch_inference)
+    imputed_ref = model.get_imputed_values(query_name="spatial", batch_size=16)
+    assert len(n_calls) > 2
+    np.testing.assert_allclose(imputed, imputed_ref, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("deterministic", [False, True])
+def test_diagvi_inference_compute_graph_options_agree(trained_model, deterministic):
+    """``compute_graph=True`` and ``False`` give the same cell posterior.
+
+    Only the graph entries differ: ``None`` when the graph is skipped. With
+    ``deterministic=False`` the sampled ``z`` can differ, because encoding the graph
+    also draws random numbers, so the comparison is on the posterior ``qz``.
+    """
+    model, _, _ = trained_model
+    module = model.module
+    module.eval()
+    for mode, adata in model.adatas.items():
+        tensors = next(iter(model._make_data_loader(adata, batch_size=16)))
+        inputs = module._get_inference_input(tensors)
+        with torch.no_grad():
+            out_graph = module.inference(
+                **inputs, mode=mode, deterministic=deterministic, compute_graph=True
+            )
+            out_no_graph = module.inference(
+                **inputs, mode=mode, deterministic=deterministic, compute_graph=False
+            )
+
+        torch.testing.assert_close(out_graph["qz"].loc, out_no_graph["qz"].loc)
+        torch.testing.assert_close(out_graph["qz"].scale, out_no_graph["qz"].scale)
+        if deterministic:
+            torch.testing.assert_close(out_graph["z"], out_no_graph["z"])
+        for key in ("v", "v_other", "v_all", "mu_all", "logvar_all"):
+            assert out_graph[key] is not None
+            assert out_no_graph[key] is None
+
+
 def test_diagvi_save_and_load_no_anndata(adata_seq, adata_spatial, tmp_path):
     model = make_model(adata_seq, adata_spatial)
     model.train(max_epochs=1, batch_size=16)
@@ -858,12 +924,13 @@ def test_construct_custom_guidance_graph_basic(guidance_graph_adatas):
     assert hasattr(graph, "edge_index")
     assert hasattr(graph, "edge_weight")
     assert hasattr(graph, "edge_sign")
-    assert hasattr(graph, "x")
     assert hasattr(graph, "diss_indices")
     assert hasattr(graph, "spatial_indices")
+    # Nodes carry no feature matrix (an identity would be quadratic in the node count)
+    assert graph.x is None
 
     # Check node count: diss (20) + spatial (15) = 35
-    assert graph.x.shape[0] == 20 + 15
+    assert graph.num_nodes == 20 + 15
 
 
 def test_construct_custom_guidance_graph_edge_count(guidance_graph_adatas):

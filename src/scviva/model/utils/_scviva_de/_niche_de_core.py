@@ -1,5 +1,6 @@
 from collections.abc import Iterable as IterableClass
 
+import numpy as np
 import pandas as pd
 from rich import print
 from scvi import REGISTRY_KEYS
@@ -12,6 +13,19 @@ from scviva._constants import SCVIVA_REGISTRY_KEYS
 from ._de_utils import _get_nonzero_indices_from_rows, adjusted_nearest_neighbors
 from ._marker_classifier import _gaussian_process_classifier
 from ._results_dataclass import DifferentialExpressionResults
+
+
+def _cached_scale_sampler(scale_sampler, cache: dict):
+    """Memoize ``DifferentialComputation.scale_sampler`` on the cells and sampling arguments."""
+
+    def cached_scale_sampler(selection, **kwargs):
+        selection = np.asarray(selection)
+        key = (selection.dtype.str, selection.shape, selection.tobytes(), repr(kwargs))
+        if key not in cache:
+            cache[key] = scale_sampler(selection=selection, **kwargs)
+        return cache[key]
+
+    return cached_scale_sampler
 
 
 def _niche_de_core(
@@ -93,11 +107,16 @@ def _niche_de_core(
         comparisons = ["group1_group2", "group1_neighbors1", "neighbors1_group2"]
         DE_results = {comparison: [] for comparison in comparisons}
     dc = DifferentialComputation(model_fn, representation_fn, adata_manager)
+    # Every population (group1, its neighbors, group2, ...) enters several of the comparisons
+    # below. Sample its posterior once per group1 and reuse the samples across comparisons.
+    scale_sampler_cache = {}
+    dc.scale_sampler = _cached_scale_sampler(dc.scale_sampler, scale_sampler_cache)
     for g1 in track(
         group1,
         description="DE...",
         disable=silent,
     ):
+        scale_sampler_cache.clear()
         cell_idx1 = (adata.obs[groupby] == g1).to_numpy().ravel()
         neighbors_idx1 = _get_nonzero_indices_from_rows(A, cell_idx1)
 
