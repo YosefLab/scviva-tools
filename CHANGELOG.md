@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CSDE** (Boyeau et al. 2026): corrected spatial differential expression via
+  prediction-powered inference, ported from JAX to PyTorch. Adds `scviva.tl.CSDEAnalysis`,
+  the functional `scviva.tools.csde.tl.run_csde` API, Poisson and negative-binomial
+  per-class-intercept PPI models, Adam/SGD/L-BFGS optimizers, SpatialData/annotation-directory
+  helpers (`load_annotations`, `prepare_csde_inputs`), a user guide page and a tutorial.
+  `adata_pred` is reindexed to `adata_gt.var_names` before fitting (a `ValueError` is raised if
+  the gene sets differ).
 - **DiagVI: LogitNorm classification loss and a classifier-logits option.** `DIAGVI` (and
   `DIAGVAE`) take `classification_loss` (`"logitnorm"`, the default, or `"ce"`),
   `logitnorm_tau` (default 0.1) and `classifier_logits`. `"logitnorm"` is the LogitNorm loss
@@ -45,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `spatial` extra now requires `spatialdata>=0.8`; `spatialdata` 0.7.x crashes on
+  `TableModel.parse()` with `anndata>=0.13`.
 - **DiagVI: the default classification loss is now LogitNorm** (`classification_loss="logitnorm"`,
   logit classifiers, `logitnorm_tau=0.1`). Pass `classification_loss="ce"` to train as earlier
   releases did. Models saved before the option existed load with `"ce"`, the loss they were

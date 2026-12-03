@@ -58,6 +58,18 @@ communication from spatial transcriptomics data using local autocorrelation and 
 VISION scores curated gene signatures on a per-cell basis and tests them for autocorrelation
 across a cell-cell neighbor graph, enabling interpretation of single-cell similarity maps.
 
+### CSDE
+
+> **Boyeau et al. (2026)**
+> *Corrected spatial differential expression via prediction-powered inference*
+> bioRxiv. doi: [10.64898/2026.01.15.699786](https://doi.org/10.64898/2026.01.15.699786)
+> {cite:p}`Boyeau26`
+
+CSDE corrects for cell mis-segmentation and mislabeling errors from automated spatial
+transcriptomics pipelines before they propagate into false discoveries, by combining a large
+automated-annotation set with a small manually-validated subset via prediction-powered
+inference to recover unbiased differential-expression estimates with valid confidence intervals.
+
 ---
 
 ## Foundation: scvi-tools

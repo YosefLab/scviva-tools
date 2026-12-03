@@ -55,3 +55,6 @@ Thumbs.db
 /docs/architecture/*.html
 /docs/superpowers/
 /.claude/
+
+# Private grant documents
+grant/
