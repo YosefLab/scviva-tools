@@ -83,7 +83,7 @@ changes.
 
 If you use scviva-tools in your research, please cite:
 
-> Ori Kronfeld, Nathan Levy, Pierre Boyeau, Oier Exezarreta-Arrastoa, Artemii Bakulin, Elham Azizi, Can Ergen & Nir Yosef
+> Ori Kronfeld, Nathan Levy, Pierre Boyeau, Oier Etxezarreta-Arrastoa, Artemii Bakulin, Elham Azizi, Can Ergen & Nir Yosef
 
 ## References
 

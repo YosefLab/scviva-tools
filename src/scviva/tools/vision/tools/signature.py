@@ -55,9 +55,8 @@ def _rank_cols(X: np.ndarray) -> np.ndarray:
     layout): each thread gets a contiguous row, so reads are cache-friendly.
     Falls back to scipy column-by-column when numba is unavailable.
 
-    Ties receive ordinal ranks (not average) on the numba path; for
-    continuous float scores the practical difference from average-rank ties
-    is negligible (<1 rank unit, ~0.003% of n_cells).
+    Ties receive the average of their ranks (``ties.method="average"`` of R VISION's
+    ``colRanks``), on the values cast to float32.
 
     Parameters
     ----------
@@ -104,8 +103,16 @@ def _build_rank_cols_numba():
             for i in nb.prange(m):
                 row = X[i, :].copy()  # contiguous read in C-order
                 order = np.argsort(row)
-                for k in range(n):
-                    out[i, order[k]] = float(k + 1)
+                k = 0
+                while k < n:
+                    # a run of tied values takes the average of its ranks k+1 .. end
+                    end = k + 1
+                    while end < n and row[order[end]] == row[order[k]]:
+                        end += 1
+                    rank = 0.5 * (k + 1 + end)
+                    for j in range(k, end):
+                        out[i, order[j]] = rank
+                    k = end
             return out
 
         return _impl
@@ -312,7 +319,7 @@ def _batch_sig_eval_norm(
     ----------
     norm_data : NormData
         Lazy normalisation container produced by
-        :func:`~._normalization.get_normalized_copy_sparse`.
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse`.
     sig_matrix : array-like of shape (n_genes, n_sigs)
         Signature weight matrix (+1 up, -1 down, 0 absent).
     device : str, optional
@@ -823,6 +830,8 @@ def split_signed_signatures(
     varm_key: str = "signatures",
     sig_names: list | None = None,
     use_raw: bool = False,
+    *,
+    min_signature_genes: int = 0,
 ) -> None:
     """Auto-split bidirectional signatures into ``_UP`` / ``_DOWN`` sub-signatures.
 
@@ -834,7 +843,8 @@ def split_signed_signatures(
       convention), 0 elsewhere.
 
     The original bidirectional column is preserved so the combined score
-    remains available alongside the split sub-signatures.
+    remains available alongside the split sub-signatures. A sub-signature with
+    fewer than ``min_signature_genes`` genes is not added.
 
     Parameters
     ----------
@@ -850,6 +860,11 @@ def split_signed_signatures(
         Read/write the signature matrix in ``adata.raw.varm`` instead of
         ``adata.varm``, matching where :func:`load_signatures` stored it
         when called with ``use_raw=True``.
+    min_signature_genes
+        Minimum number of genes a ``_UP`` or ``_DOWN`` sub-signature must have
+        to be added. Pass the value given to :func:`load_signatures` to apply
+        its filter to the sub-signatures too. The default ``0`` adds every
+        sub-signature.
 
     Returns
     -------
@@ -877,17 +892,19 @@ def split_signed_signatures(
         col_str = str(col)
         if col_str.endswith("_UP") or col_str.endswith("_DOWN"):
             continue
-        if f"{col_str}_UP" in existing:
-            continue
         col_vals = sig_mat[col]
-        has_up = (col_vals > 0).any()
-        has_dn = (col_vals < 0).any()
-        if has_up and has_dn:
-            up_col = col_vals.clip(lower=0)  # +1 for up genes, 0 otherwise
+        if not ((col_vals > 0).any() and (col_vals < 0).any()):
+            continue
+        # Each half is added on its own, so a later call with a lower
+        # min_signature_genes completes a split that an earlier call left partial.
+        halves = {
+            f"{col_str}_UP": col_vals.clip(lower=0),  # +1 for up genes, 0 otherwise
             # -1 for down genes, 0 otherwise (matches R's _DN weight convention)
-            dn_col = col_vals.clip(upper=0)
-            extra_cols[f"{col}_UP"] = up_col
-            extra_cols[f"{col}_DOWN"] = dn_col
+            f"{col_str}_DOWN": col_vals.clip(upper=0),
+        }
+        for name, half in halves.items():
+            if name not in existing and (half != 0).sum() >= min_signature_genes:
+                extra_cols[name] = half
 
     if extra_cols:
         extra_df = pd.DataFrame(extra_cols, index=sig_mat.index)
@@ -1115,8 +1132,8 @@ def compute_signatures_anndata(
 
     For sparse expression matrices the computation is performed entirely
     without densifying the n_cells x n_genes matrix.  A
-    :class:`~._normalization.NormData` object is built from the expression
-    data and :func:`_batch_sig_eval_norm` is called, selecting
+    :class:`~scviva.tools.vision.preprocessing.normalization.NormData` object is built from the
+    expression data and :func:`_batch_sig_eval_norm` is called, selecting
     CUDA -> MPS -> scipy automatically.
 
     For dense inputs the existing VISION z-score formula is retained.
@@ -1137,8 +1154,8 @@ def compute_signatures_anndata(
         read from the DataFrame index (if applicable) or auto-generated.
     sig_norm_method : str, optional
         Normalisation method passed to
-        :func:`~._normalization.get_normalized_copy_sparse` for the sparse
-        path.  Matches R VISION's ``sig_norm_method`` parameter; default
+        :func:`~scviva.tools.vision.preprocessing.normalization.get_normalized_copy_sparse` for
+        the sparse path.  Matches R VISION's ``sig_norm_method`` parameter; default
         ``"znorm_columns"`` (z-normalise each cell across genes).
     device : str, optional
         Compute device for :func:`_batch_sig_eval_norm`; ``"auto"`` by

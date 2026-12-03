@@ -303,7 +303,7 @@ def compute_latent_space(
     if projection_genes is not None:
         provided = np.asarray(projection_genes)
         mask = np.isin(gene_names, provided)
-        n_match = mask.sum()
+        n_match = int(mask.sum())
         logger.info(
             "Using supplied gene list: %d / %d genes found in adata.",
             n_match,

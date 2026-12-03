@@ -1,3 +1,4 @@
+import os
 import time
 
 import anndata
@@ -55,6 +56,71 @@ def counts_from_anndata_for_genes(adata, genes, layer_key=None, dense=False, cel
     sub = adata if cells is None else adata[cells]
     counts = counts_from_anndata(sub, layer_key=layer_key, dense=dense)  # (n_raw_genes, n_cells)
     return counts[gene_idx]
+
+
+# Package root (``.../scviva/``): frames below it are skipped when attributing warnings
+_SCVIVA_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))) + os.sep
+
+_LIBRARY_SIZE_OBS_KEYS = ("total_counts", "n_counts", "nCount_RNA", "nCount_Spatial")
+
+
+def library_size_from_obs(adata, umi_counts_obs_key, cells=None):
+    """Per-cell library size from ``adata.obs[umi_counts_obs_key]`` as float64.
+
+    *cells* (obs names) restricts the output to those cells, in that order.
+    """
+    num_umi = adata.obs[umi_counts_obs_key]
+    if cells is not None:
+        num_umi = num_umi.loc[np.asarray(cells)]
+    return np.asarray(num_umi, dtype=np.float64)
+
+
+def warn_unstandardized_none_model(model, values, context):
+    """Warn that ``model="none"`` is given values that are not standardized.
+
+    The ``"none"`` model does no centering: the parametric statistics take every gene to have
+    mean 0 and variance 1 already. On counts or other non-negative values their Z-scores are
+    not calibrated (unstructured Poisson data gives Z around +100 and every gene or gene pair
+    significant). Non-negative values cannot be standardized, which is what is checked.
+    """
+    if model not in (None, "none") or values.shape[0] == 0 or values.shape[-1] == 0:
+        return
+    if float(values.min()) < 0 or float(values.max()) == 0:
+        return
+    import warnings
+
+    warnings.warn(
+        f'{context}: model="none" assumes values standardized per gene (mean 0, variance 1), '
+        "but the values are non-negative (counts or normalized expression). The parametric "
+        "Z-scores and p-values are not calibrated for such values. Use a count model "
+        '("danb", "normal" or "bernoulli") on counts, or the permutation (non-parametric) test.',
+        UserWarning,
+        skip_file_prefixes=(_SCVIVA_DIR,),
+    )
+
+
+def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
+    """Warn that ``num_umi`` is the sum over a restricted set of analysed genes.
+
+    Called when the analysed genes are a subset and no ``umi_counts_obs_key`` was given.
+    The results are unchanged; the warning points to ``umi_counts_obs_key`` for the full
+    library size, naming a usual library-size column of ``adata.obs`` if there is one.
+
+    The warning is attributed to the first caller outside the scviva package (e.g. the user's
+    ``HarremanAnalysis.hs.*`` call, not the accessor), however deep the internal call chain;
+    ``stacklevel`` is kept for backward compatibility and ignored.
+    """
+    import warnings
+
+    msg = (
+        f"{context}: the library size (num_umi) used by the expression model is the sum "
+        f"over the {genes_desc} only, not the full library size of each cell. "
+        "With a small or composition-skewed gene set this can bias the danb/normal/"
+        "bernoulli models. Pass `umi_counts_obs_key` to use the full library size"
+    )
+    key = next((k for k in _LIBRARY_SIZE_OBS_KEYS if k in adata.obs), None)
+    msg += f" (e.g. umi_counts_obs_key={key!r})." if key is not None else "."
+    warnings.warn(msg, UserWarning, skip_file_prefixes=(_SCVIVA_DIR,))
 
 
 def setup_anndata(
@@ -219,7 +285,7 @@ def modify_uns_hotspot(adata):
 
 def modify_uns_harreman(adata):
     """Convert Harreman fields to h5ad-compatible representations."""
-    uns_keys = ["ligand", "receptor", "LR_database", "import_export"]
+    uns_keys = ["ligand", "receptor", "LR_database", "importer", "exporter", "import_export"]
     for uns_key in uns_keys:
         if uns_key in adata.uns.keys():
             adata.uns[uns_key] = adata.uns[uns_key].fillna("NA")
@@ -450,7 +516,7 @@ def recover_uns_hotspot(adata):
 
 def recover_uns_harreman(adata):
     """Restore Harreman fields after reading an h5ad file."""
-    uns_keys = ["ligand", "receptor", "LR_database", "import_export"]
+    uns_keys = ["ligand", "receptor", "LR_database", "importer", "exporter", "import_export"]
     for uns_key in uns_keys:
         if uns_key in adata.uns.keys():
             adata.uns[uns_key] = adata.uns[uns_key].replace("NA", np.nan)
@@ -535,6 +601,11 @@ def recover_uns_harreman(adata):
     def recover_tuple_or_list(g):
         return g.split(" - ") if " - " in g else g
 
+    def recover_index(g):
+        """A gene index, or the list of indices of a complex (written as "i - j")."""
+        g = str(g)
+        return [int(val) for val in g.split(" - ")] if " - " in g else int(g)
+
     if "gene_pairs_per_metabolite" in adata.uns:
         for _key, subdict in adata.uns["gene_pairs_per_metabolite"].items():
             subdict["gene_pair"] = [
@@ -563,19 +634,13 @@ def recover_uns_harreman(adata):
 
     if "gene_pairs_ind_per_ct_pair" in adata.uns:
         adata.uns["gene_pairs_ind_per_ct_pair"] = {
-            tuple(k.split(" - ")): [
-                (recover_tuple_or_list(str(pair[0])), recover_tuple_or_list(str(pair[1])))
-                for pair in v
-            ]
+            tuple(k.split(" - ")): [(recover_index(pair[0]), recover_index(pair[1])) for pair in v]
             for k, v in adata.uns["gene_pairs_ind_per_ct_pair"].items()
         }
 
     if "gene_pairs_ind_per_ct_pair_sig" in adata.uns:
         adata.uns["gene_pairs_ind_per_ct_pair_sig"] = {
-            tuple(k.split(" - ")): [
-                (recover_tuple_or_list(str(pair[0])), recover_tuple_or_list(str(pair[1])))
-                for pair in v
-            ]
+            tuple(k.split(" - ")): [(recover_index(pair[0]), recover_index(pair[1])) for pair in v]
             for k, v in adata.uns["gene_pairs_ind_per_ct_pair_sig"].items()
         }
 

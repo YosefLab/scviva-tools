@@ -74,7 +74,10 @@ def _compute_sig_mod_enrichment(
                 sig_mod_df[sig_mod_name] = 0
                 sig_mod_df.loc[sig_mod_genes, sig_mod_name] = 1.0
             e_overlap = n * N / M if M != 0 else 0
-            stat = np.log2(x / e_overlap) if e_overlap != 0 else 0
+            # no overlap (x = 0) gives log2(0) = -inf; its p-value is 1, so it is always
+            # masked as non-significant downstream: keep -inf, without the RuntimeWarning
+            with np.errstate(divide="ignore"):
+                stat = np.log2(x / e_overlap) if e_overlap != 0 else 0
             pvals_df.loc[signature, module] = pval
             stats_df.loc[signature, module] = stat
 
@@ -178,7 +181,8 @@ def integrate_vision_hotspot_results(
         Results are stored in-place on ``adata``:
 
         - ``uns['sig_mod_enrichment_stats']``: log2 fold-enrichment
-          (signatures x modules).
+          (signatures x modules); ``-inf`` where signature and module share no
+          gene (p-value 1).
         - ``uns['sig_mod_enrichment_pvals']``: raw hypergeometric p-values
           (signatures x modules).
         - ``uns['sig_mod_enrichment_FDR']``: BH-corrected FDR values
@@ -189,7 +193,7 @@ def integrate_vision_hotspot_results(
           (modules x signatures).
         - ``uns['sig_mod_correlation_FDR']``: BH-corrected FDR values
           (modules x signatures).
-        - ``uns['cor_method']``: the correlation method used.
+        - ``uns['sig_mod_correlation_method']``: the correlation method used.
         - ``varm['signatures_overlap']``: binary gene x overlap-signature matrix
           for signature-module intersections with p < 0.05.
         - ``obsm['signature_modules_overlap']``: per-cell scores for each
@@ -226,7 +230,7 @@ def integrate_vision_hotspot_results(
     adata.uns["sig_mod_enrichment_pvals"] = pvals_df
     adata.uns["sig_mod_enrichment_FDR"] = fdr_df
 
-    adata.uns["cor_method"] = cor_method
+    adata.uns["sig_mod_correlation_method"] = cor_method
     cor_coef_df, cor_pval_df, cor_fdr_df = _compute_sig_mod_correlation(
         adata, cor_method, use_super_modules
     )

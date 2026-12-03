@@ -13,22 +13,22 @@ HARREMAN_DATA_HASHES = {
     "CellChatDB/interaction_input_CellChatDB_v2_mouse.csv": (
         "sha256:48b3b493c624b267b88a8dc709dbac81c3e6c601a5d0346f3073ce50a0abb1bc"
     ),
-    "HarremanDB/HarremanDB_human.csv": (
-        "sha256:34d389de1d3a039b2f481444ba9f868da249c771e6d46ecdc89712be95b19258"
+    "HarremanDB/v2/HarremanDB_human.csv": (
+        "sha256:3605433d703b0f5d84873c800429f29fc5bf5bd852de1af31f2a6409d4c362f7"
     ),
-    "HarremanDB/HarremanDB_human_extracellular.csv": (
-        "sha256:9848602df48fb70c59060ac378016d4eb58c826ddd754af427379d43ef1be789"
+    "HarremanDB/v2/HarremanDB_human_extracellular.csv": (
+        "sha256:8efbcff7f8f3af309b5fa502244374ccf6f3fbcc085f696fd241cd4b174b309b"
     ),
-    "HarremanDB/HarremanDB_mouse.csv": (
-        "sha256:d05c1eeda6975a9a25c5b007ddb696ff41f43bca525103a7164196bd54b92f24"
+    "HarremanDB/v2/HarremanDB_mouse.csv": (
+        "sha256:1b1a220ad17be2a1f8849d5db93be824e3884baeff307a740ef3a2d12e6036fe"
     ),
-    "HarremanDB/HarremanDB_mouse_extracellular.csv": (
-        "sha256:7bfbb2b4c10d5e9ba8b5f2cb4d3c86cc2252c657887820a611e0e02b424850a3"
+    "HarremanDB/v2/HarremanDB_mouse_extracellular.csv": (
+        "sha256:6d752f616329e93b954192f822d0baf20ba335291073fc3911d762ed85c89a13"
     ),
-    "HarremanDB/Heterodimer_info_human.csv": (
+    "HarremanDB/v2/Heterodimer_info_human.csv": (
         "sha256:e2e5f53a0fcdeebedd012c9c9924a8a4ff451e3ba0658d37f56f11450651b063"
     ),
-    "HarremanDB/Heterodimer_info_mouse.csv": (
+    "HarremanDB/v2/Heterodimer_info_mouse.csv": (
         "sha256:1476262cd088c64f3e7852358082f776867c8a9231f0b01335516424d07253c9"
     ),
     "datasets/Liu_et_al_human_lung.h5ad": (

@@ -14,14 +14,10 @@ STEP_DE = "compute_differential_expression"
 # ── Graph / clustering keys written by setup() ────────────────────────────────
 WEIGHTS_OBSP_KEY = "weights"
 CLUSTERS_OBS_KEY = "VISION_Clusters"
-TREE_CLUSTERS_OBS_KEY = "VISION_Clusters_Tree"
 TREE_UNS_KEY = "vision_tree"
 
 # ── Signature keys ─────────────────────────────────────────────────────────────
-SIGNATURES_VARM_KEY = "signatures"
 SIGNATURES_OBSM_KEY = "vision_signatures"
-NORM_DATA_KEY_UNS_KEY = "norm_data_key"
-SIGNATURE_VARM_KEY_UNS_KEY = "signature_varm_key"
 
 # ── Analysis result keys written by compute_differential_expression() ────────
 OBS_DF_SCORES_UNS_KEY = "vision_obs_df_scores"
