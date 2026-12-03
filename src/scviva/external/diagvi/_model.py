@@ -725,6 +725,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
                         **self.module._get_inference_input(tensors),
                         mode=input_name,
                         deterministic=give_mean,
+                        compute_graph=False,
                     )["z"]
                     .cpu()
                     .detach()

@@ -272,6 +272,37 @@ def test_diagvi_graph_encoder_runs_only_when_needed(trained_model, monkeypatch):
     np.testing.assert_allclose(imputed, imputed_ref, rtol=1e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize("deterministic", [False, True])
+def test_diagvi_inference_compute_graph_options_agree(trained_model, deterministic):
+    """``compute_graph=True`` and ``False`` give the same cell posterior.
+
+    Only the graph entries differ: ``None`` when the graph is skipped. With
+    ``deterministic=False`` the sampled ``z`` can differ, because encoding the graph
+    also draws random numbers, so the comparison is on the posterior ``qz``.
+    """
+    model, _, _ = trained_model
+    module = model.module
+    module.eval()
+    for mode, adata in model.adatas.items():
+        tensors = next(iter(model._make_data_loader(adata, batch_size=16)))
+        inputs = module._get_inference_input(tensors)
+        with torch.no_grad():
+            out_graph = module.inference(
+                **inputs, mode=mode, deterministic=deterministic, compute_graph=True
+            )
+            out_no_graph = module.inference(
+                **inputs, mode=mode, deterministic=deterministic, compute_graph=False
+            )
+
+        torch.testing.assert_close(out_graph["qz"].loc, out_no_graph["qz"].loc)
+        torch.testing.assert_close(out_graph["qz"].scale, out_no_graph["qz"].scale)
+        if deterministic:
+            torch.testing.assert_close(out_graph["z"], out_no_graph["z"])
+        for key in ("v", "v_other", "v_all", "mu_all", "logvar_all"):
+            assert out_graph[key] is not None
+            assert out_no_graph[key] is None
+
+
 def test_diagvi_save_and_load_no_anndata(adata_seq, adata_spatial, tmp_path):
     model = make_model(adata_seq, adata_spatial)
     model.train(max_epochs=1, batch_size=16)
