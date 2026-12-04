@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Harreman `compute_gene_pairs`: transporter gene pairs keep the database gene order. They were
+  built from a Python set, so the order of `uns["gene_pairs"]` and
+  `uns["gene_pairs_per_metabolite"]` (and the axis order of plots built from them) changed with
+  `PYTHONHASHSEED` from one run to the next. Test statistics and FDRs are unchanged.
+
 ## [0.1.9]
 
 ### Added
