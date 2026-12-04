@@ -463,12 +463,12 @@ def compute_gene_pairs(
                             tuple(genes_list)
                         ]
 
-            combos = (
-                set(itertools.combinations_with_replacement(metab_genes, 2))
-                | set(itertools.permutations(metab_genes, 2))
-                if ct_specific
-                else set(itertools.combinations_with_replacement(metab_genes, 2))
-            )
+            # dict.fromkeys deduplicates in insertion order; a set's iteration order depends
+            # on PYTHONHASHSEED, which made the gene-pair order change from run to run.
+            combos = itertools.combinations_with_replacement(metab_genes, 2)
+            if ct_specific:
+                combos = itertools.chain(combos, itertools.permutations(metab_genes, 2))
+            combos = dict.fromkeys(combos)
             all_pairs = [
                 (list(x) if isinstance(x, tuple) else x, list(y) if isinstance(y, tuple) else y)
                 for x, y in combos
