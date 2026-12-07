@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Harreman `transporter_db=` and `heterodimer_info=` in `HarremanAnalysis.setup` (and
+  `extract_interaction_db` / `extract_transporter_info`): use your own transporter database
+  instead of the bundled HarremanDB, as a DataFrame or the path to a CSV file in the HarremanDB
+  format (columns `Metabolite` and `Gene`, plus `Import_genes` and `Export_genes` for
+  `use_directionality=True`). Nothing is downloaded then, and `extracellular_only` does not
+  apply. With a custom database and no `heterodimer_info`, no heterodimers are used. Without
+  these arguments, nothing changes.
+
 ### Fixed
 
 - Harreman `compute_gene_pairs`: transporter gene pairs keep the database gene order. They were
