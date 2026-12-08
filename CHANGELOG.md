@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support for Python 3.15: CI tests Python 3.13 - 3.15, and the docs list them.
+
 ### Changed
 
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
@@ -29,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph encoder never read it), which was quadratic in the number of features (1.9 GB at 22k).
   `get_latent_representation` and `predict_celltype` no longer run the graph encoder per
   minibatch, and deterministic `get_imputed_values` runs it once.
+
+### Removed
+
+- Support for Python 3.12: scviva-tools requires Python >= 3.13.
+- `ete3` from the `vision` extra: it was only installed on Python < 3.13, which is no longer
+  supported. `compute_knn_graph(tree=...)` takes any tree with the same node interface.
 
 ## [0.1.9] - 2026-12-08
 
