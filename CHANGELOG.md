@@ -7,12 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Harreman `transporter_db=` and `heterodimer_info=` in `HarremanAnalysis.setup` (and
+  `extract_interaction_db` / `extract_transporter_info`): use your own transporter database
+  instead of the bundled HarremanDB, as a DataFrame or the path to a CSV file in the HarremanDB
+  format (columns `Metabolite` and `Gene`, plus `Import_genes` and `Export_genes` for
+  `use_directionality=True`). Nothing is downloaded then, and `extracellular_only` does not
+  apply. With a custom database and no `heterodimer_info`, no heterodimers are used. Without
+  these arguments, nothing changes.
+
 ### Fixed
 
 - Harreman `compute_gene_pairs`: transporter gene pairs keep the database gene order. They were
   built from a Python set, so the order of `uns["gene_pairs"]` and
   `uns["gene_pairs_per_metabolite"]` (and the axis order of plots built from them) changed with
   `PYTHONHASHSEED` from one run to the next. Test statistics and FDRs are unchanged.
+- Harreman `compute_gene_pairs` no longer fails ("The truth value of an array ... is ambiguous")
+  when the subunits of a heterodimer have different direction codes, as SLC3A1/SLC7A9 have for
+  L-lysine and L-ornithine in HarremanDB v2 with `use_directionality=True`. The complex now gets
+  one code: the subunits' code if they agree; import or export if the others are import+export;
+  import+export if they mix import and export.
 
 ## [0.1.9]
 

@@ -281,6 +281,33 @@ def de_threshold(
     return stat, pval, cd
 
 
+def _complex_direction_code(codes) -> float:
+    """Combine the direction codes of a complex's subunits into one code.
+
+    Codes follow ``adata.varm["database"]``: ``-1`` import (or receptor), ``1`` export (or
+    ligand), ``2`` import and export, ``0`` not involved. Zeros are ignored, and the nonzero
+    codes are combined as follows:
+
+    - no nonzero code: ``0`` (the complex is not involved);
+    - a single code: that code;
+    - ``{v, 2}`` with ``v`` in ``{-1, 1}``: ``v``, the specific direction. A subunit annotated
+      as bidirectional does not contradict one annotated with a single direction;
+    - both ``-1`` and ``1``: ``2``, as the subunits disagree on the direction.
+
+    With ``use_directionality=True``, HarremanDB v2 gives SLC3A1/SLC7A9 mixed codes (``2`` and
+    ``-1``) for L-lysine and L-ornithine, which this rule resolves to import (``-1``).
+    """
+    nonzero = {float(c) for c in codes if c != 0}
+    if not nonzero:
+        return 0.0
+    if len(nonzero) == 1:
+        return nonzero.pop()
+    directional = nonzero & {1.0, -1.0}
+    if len(directional) == 1:
+        return directional.pop()
+    return 2.0
+
+
 def compute_gene_pairs(
     adata: AnnData,
     layer_key: Literal["use_raw"] | str | None = None,
@@ -491,15 +518,7 @@ def compute_gene_pairs(
             def extract_val(var, metabolite):
                 if isinstance(var, str):
                     return database.at[var, metabolite]
-                else:
-                    vals = list(
-                        {
-                            database.at[v, metabolite]
-                            for v in var
-                            if database.at[v, metabolite] != 0
-                        }
-                    )
-                    return vals[0] if len(vals) == 1 else vals
+                return _complex_direction_code(database.at[v, metabolite] for v in var)
 
             val1 = extract_val(var1, metabolite)
             val2 = extract_val(var2, metabolite)

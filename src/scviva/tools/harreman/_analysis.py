@@ -51,8 +51,10 @@ from scviva.tools.harreman.tools.cell_communication._stats import (
 from scviva.tools.harreman.tools.knn import compute_knn_graph as _compute_knn_graph
 
 if TYPE_CHECKING:
+    import os
     from typing import Literal
 
+    import pandas as pd
     from anndata import AnnData
     from scvi.model.base import BaseModelClass
 
@@ -260,6 +262,8 @@ class HarremanAnalysis:
         extracellular_only: bool = True,
         use_directionality: bool = False,
         use_gpu: bool | None = None,
+        transporter_db: pd.DataFrame | str | os.PathLike | None = None,
+        heterodimer_info: pd.DataFrame | str | os.PathLike | None = None,
     ) -> None:
         """Register adata with HarremanDB and build the spatial proximity graph.
 
@@ -285,7 +289,8 @@ class HarremanAnalysis:
             (intra-spot) graph, the only place a spot diameter is used. For deconvolved data
             use ``scviva.tools.harreman.preprocessing.setup_deconv_adata``.
         extracellular_only
-            Restrict HarremanDB to extracellular metabolites only.
+            Restrict HarremanDB to extracellular metabolites only. Does not apply to a
+            ``transporter_db`` supplied by the user, which is used as is.
         use_directionality
             Label transporter genes as importers/exporters using the transport direction
             derived from genome-scale metabolic models (``Import_genes`` /
@@ -295,6 +300,19 @@ class HarremanAnalysis:
         use_gpu
             ``None`` (default) tries the GPU neighbor search (cuML) and falls back to CPU.
             ``False`` forces CPU. ``True`` raises if the GPU is unavailable.
+        transporter_db
+            Your own transporter database, used instead of the bundled HarremanDB (with
+            ``database="transporter"`` or ``"both"``): a DataFrame or the path to a CSV file in
+            the HarremanDB format. Required columns: ``Metabolite`` and ``Gene`` (gene names
+            separated by ``" / "``; ``"-"`` or an empty cell for none). Optional columns:
+            ``Import_genes`` and ``Export_genes`` in the same format, required with
+            ``use_directionality=True``. See
+            :func:`scviva.tools.harreman.preprocessing.database.extract_transporter_info`.
+        heterodimer_info
+            Heterodimeric transporters, whose subunits are tested as one complex: a DataFrame
+            or the path to a CSV file with columns ``Metabolite`` and ``Genes`` (a list of gene
+            names, or its string form such as ``"['Slc3a1', 'Slc7a9']"``). If ``None``, the
+            bundled heterodimers are used with HarremanDB, and none with a ``transporter_db``.
         """
         if spot_diameter is not None:
             import warnings
@@ -311,6 +329,8 @@ class HarremanAnalysis:
             database=database,
             extracellular_only=extracellular_only,
             use_directionality=use_directionality,
+            transporter_db=transporter_db,
+            heterodimer_info=heterodimer_info,
         )
         _compute_knn_graph(
             self._adata,
