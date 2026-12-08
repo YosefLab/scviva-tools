@@ -117,13 +117,13 @@ def _construct_guidance_graph(
     edge_weight = torch.tensor(edge_weight, dtype=torch.float)
     edge_sign = torch.tensor(edge_sign, dtype=torch.float)
 
-    x = torch.eye(len(all_features))
-
     indices1 = torch.tensor([feature_to_index[f] for f in features1], dtype=torch.long)
     indices2 = torch.tensor([feature_to_index[f] for f in features2], dtype=torch.long)
 
     return Data(
-        x=x,
+        # Nodes carry no features (the graph encoder learns one embedding per node), so
+        # only the node count is stored: an identity feature matrix is quadratic in it.
+        num_nodes=len(all_features),
         edge_index=edge_index,
         edge_weight=edge_weight,
         edge_sign=edge_sign,
