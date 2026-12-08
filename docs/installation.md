@@ -36,10 +36,10 @@ Don't know how to get started with virtual environments or `conda`/`pip`? Check 
 ### Virtual environment
 
 A virtual environment can be created with either `conda` or `venv`. We recommend using a fresh
-`conda` environment. We currently support Python 3.12 - 3.14.
+`conda` environment. We currently support Python 3.13 - 3.15.
 
 ```bash
-conda create -n scviva-env python=3.13  # any python 3.12 to 3.14
+conda create -n scviva-env python=3.14  # any python 3.13 to 3.15
 conda activate scviva-env
 pip install -U scviva-tools
 ```
@@ -49,7 +49,7 @@ Python package manager and installer written in Rust.
 
 ```bash
 pip install -U uv
-uv venv .scviva-env --python 3.13  # any python 3.12 to 3.14
+uv venv .scviva-env --python 3.14  # any python 3.13 to 3.15
 source .scviva-env/bin/activate  # for macOS and Linux
 .scviva-env\Scripts\activate  # for Windows
 uv pip install -U scviva-tools
@@ -113,7 +113,7 @@ pre-commit install
 ## Docker
 
 A minimal `Dockerfile` is provided at the root of the repository. It installs scviva-tools with
-the `spatial` extra on top of a `python:3.13-slim` image:
+the `spatial` extra on top of a `python:3.14-slim` image:
 
 ```bash
 docker build -t scviva-tools .
