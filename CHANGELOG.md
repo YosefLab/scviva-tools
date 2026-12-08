@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
+  embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
+  indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are
+  unchanged.
+- scVIVA niche differential expression samples the posterior of each population (a group, its
+  neighbors) once per group instead of once per comparison it enters.
+- resolVI: without `rapids_singlecell`, the spatial neighbors are computed by an exact
+  scikit-learn search on the coordinates instead of `scanpy.pp.neighbors` (50k cells:
+  21 s -> 0.1 s). On large datasets scanpy's search was approximate, so a few neighbors can
+  change. Neighbors cached in `adata.obsm` are not recomputed.
+- resolVI: the latent, normalized expression (with and without importance weighting),
+  `predict` and `get_neighbor_abundance` no longer fetch, densify and encode the expression of
+  every cell's spatial neighbors, which they do not use. The diffusion from the neighbors is
+  computed as one batched matrix product.
+- scVIVA and resolVI build the label one-hot of the semi-supervised mixture prior in one
+  operation instead of a per-cell loop with a GPU sync per cell.
+- DiagVI: guidance graphs no longer store an identity feature matrix (`graph.x` is `None`; the
+  graph encoder never read it), which was quadratic in the number of features (1.9 GB at 22k).
+  `get_latent_representation` and `predict_celltype` no longer run the graph encoder per
+  minibatch, and deterministic `get_imputed_values` runs it once.
+
 ## [0.1.9] - 2026-12-08
 
 ### Added

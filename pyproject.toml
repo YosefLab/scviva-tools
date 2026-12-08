@@ -79,6 +79,7 @@ optional-dependencies.spatial = [
 optional-dependencies.tpu = [ "torch-xla[tpu]" ]
 optional-dependencies.tutorials = [
   "cell2location",
+  "cellmapper",
   "igraph",
   "jupyter",
   "leidenalg",

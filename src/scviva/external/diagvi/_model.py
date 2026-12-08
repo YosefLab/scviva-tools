@@ -645,13 +645,13 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         edge_weight = torch.tensor(edge_weight, dtype=torch.float)
         edge_sign = torch.tensor(edge_sign, dtype=torch.float)
 
-        x = torch.eye(len(all_features))
-
         indices_1 = torch.tensor([feature_to_index[f] for f in ad_1_ft], dtype=torch.long)
         indices_2 = torch.tensor([feature_to_index[f] for f in ad_2_ft], dtype=torch.long)
 
         guidance_graph = Data(
-            x=x,
+            # Nodes carry no features (the graph encoder learns one embedding per node), so
+            # only the node count is stored: an identity feature matrix is quadratic in it.
+            num_nodes=len(all_features),
             edge_index=edge_index,
             edge_weight=edge_weight,
             edge_sign=edge_sign,
@@ -720,10 +720,12 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             latent = []
             for tensors in scdl:
                 latent.append(
+                    # only the cell latent is needed: skip the graph encoder
                     self.module.inference(
                         **self.module._get_inference_input(tensors),
                         mode=input_name,
                         deterministic=give_mean,
+                        compute_graph=False,
                     )["z"]
                     .cpu()
                     .detach()
@@ -951,11 +953,19 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         batch_offset = 0
         lib_offset = 0
         reconstructed_values = []
+        graph_kwargs = {}
+        if deterministic:
+            # The deterministic graph embeddings (the encoder means) are the same for every
+            # minibatch: encode the graph once rather than per minibatch.
+            device = next(self.module.parameters()).device
+            v_all, mu_all, logvar_all = self.module.encode_graph(device)
+            graph_kwargs = {"v_all": v_all, "mu_all": mu_all, "logvar_all": logvar_all}
         for tensor in dl:
             inference_output = self.module.inference(
                 **self.module._get_inference_input(tensor),
                 mode=query_name,
                 deterministic=deterministic,
+                **graph_kwargs,
             )
             # Use the feature embedding of the other modality for reconstruction
             inference_output["v"] = inference_output["v_other"]
@@ -1304,10 +1314,12 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
 
         all_logits = []
         for tensors in dl:
+            # only the cell latent is needed: skip the graph encoder
             z = self.module.inference(
                 **self.module._get_inference_input(tensors),
                 mode=target_modality,
                 deterministic=deterministic,
+                compute_graph=False,
             )["z"]
             logits = classifier(z)
             all_logits.append(logits.cpu())
