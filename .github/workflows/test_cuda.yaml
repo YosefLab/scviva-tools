@@ -19,7 +19,7 @@ permissions:
 
 env:
   HATCH_ENV: test-cuda
-  HATCH_PYTHON: "3.13"
+  HATCH_PYTHON: "3.14"
 
 jobs:
   test:

@@ -15,9 +15,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  HATCH_ENV: hatch-test.py3.13
-
 jobs:
   test:
     # Run only when PR has label "macos tests" or "all tests", or on schedule/manual trigger
@@ -29,13 +26,21 @@ jobs:
         contains(github.event_name, 'workflow_dispatch')
       )
 
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14", "3.15"]
+
     runs-on: macos-14
+
+    env:
+      HATCH_ENV: hatch-test.py${{ matrix.python }}
 
     defaults:
       run:
         shell: bash -e {0}
 
-    name: integration
+    name: integration (py${{ matrix.python }})
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,7 +52,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
 
       - name: Create hatch environment
         run: uvx hatch env create $HATCH_ENV

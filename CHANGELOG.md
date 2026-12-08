@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Support for Python 3.15: CI tests Python 3.13 - 3.15, and the docs list them.
+- Support for Python 3.15: the Linux and macOS test matrices run Python 3.13 - 3.15, and the docs
+  list them. Single-version CI jobs (CUDA, MPS, optional tests, notebooks), the docs build and
+  the Dockerfile move from Python 3.13 to 3.14.
 
 ### Changed
 
