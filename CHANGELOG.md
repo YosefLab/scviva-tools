@@ -7,49 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Harreman `transporter_db=` and `heterodimer_info=` in `HarremanAnalysis.setup` (and
-  `extract_interaction_db` / `extract_transporter_info`): use your own transporter database
-  instead of the bundled HarremanDB, as a DataFrame or the path to a CSV file in the HarremanDB
-  format (columns `Metabolite` and `Gene`, plus `Import_genes` and `Export_genes` for
-  `use_directionality=True`). Nothing is downloaded then, and `extracellular_only` does not
-  apply. With a custom database and no `heterodimer_info`, no heterodimers are used. Without
-  these arguments, nothing changes.
-
-### Fixed
-
-- Harreman `compute_gene_pairs`: transporter gene pairs keep the database gene order. They were
-  built from a Python set, so the order of `uns["gene_pairs"]` and
-  `uns["gene_pairs_per_metabolite"]` (and the axis order of plots built from them) changed with
-  `PYTHONHASHSEED` from one run to the next. Test statistics and FDRs are unchanged.
-- Harreman `compute_gene_pairs` no longer fails ("The truth value of an array ... is ambiguous")
-  when the subunits of a heterodimer have different direction codes, as SLC3A1/SLC7A9 have for
-  L-lysine and L-ornithine in HarremanDB v2 with `use_directionality=True`. The complex now gets
-  one code: the subunits' code if they agree; import or export if the others are import+export;
-  import+export if they mix import and export.
-
-## [0.1.9]
+## [0.1.9] - 2026-12-08
 
 ### Added
 
-- **DiagVI: LogitNorm classification loss and a classifier-logits option.** `DIAGVI` (and
-  `DIAGVAE`) take `classification_loss` (`"logitnorm"`, the default, or `"ce"`),
-  `logitnorm_tau` (default 0.1) and `classifier_logits`. `"logitnorm"` is the LogitNorm loss
-  of Wei et al. (ICML 2022, [arXiv:2205.09310](https://arxiv.org/abs/2205.09310), eq. 4) on the
-  classifier logits. `"ce"` with the default `classifier_logits=False` keeps the cross-entropy
-  on softmax probabilities (a double softmax, as in scANVI before scvi-tools 1.1) and
-  reproduces earlier results exactly; `"ce"` with `classifier_logits=True` gives plain
-  cross-entropy on logits. The new arguments are saved with the model.
-- **DiagVI: `get_latent_representation(give_mean=...)`.** `give_mean=True` returns the
-  posterior mean; the default (`False`) still returns one posterior sample per cell, drawn with
-  the global torch random state (set `scvi.settings.seed` for a reproducible draw).
+- **DiagVI: LogitNorm classification loss.** `DIAGVI` (and `DIAGVAE`) take
+  `classification_loss` (`"logitnorm"`, the default, or `"ce"`), `logitnorm_tau` (default 0.1)
+  and `classifier_logits`. `"logitnorm"` is the loss of Wei et al. (ICML 2022,
+  [arXiv:2205.09310](https://arxiv.org/abs/2205.09310)) on the classifier logits. `"ce"` with
+  `classifier_logits=False` reproduces earlier results exactly (cross-entropy on softmax
+  probabilities); with `classifier_logits=True` it is plain cross-entropy on logits. The new
+  arguments are saved with the model.
+- **DiagVI: `get_latent_representation(give_mean=...)`** returns the posterior mean with
+  `True`; the default still draws one sample per cell (set `scvi.settings.seed` to reproduce it).
 - HarremanDB v2 (`HarremanDB/v2`): metabolite-transporter associations from genome-scale
   metabolic models (RECON2, Human-GEM, Mouse-GEM), with the transport direction in
   `Import_genes` and `Export_genes`.
 - Harreman `use_directionality=` (default `False`) in `HarremanAnalysis.setup`,
   `extract_interaction_db` and `extract_transporter_info`: importer-importer and
   exporter-exporter pairs are not tested.
+- Harreman `transporter_db=` and `heterodimer_info=` in the same functions: a DataFrame or CSV
+  path in the HarremanDB format (`Metabolite`, `Gene`, plus `Import_genes` / `Export_genes` for
+  `use_directionality=True`) used instead of the bundled HarremanDB. Nothing is downloaded,
+  `extracellular_only` does not apply, and no heterodimers are used unless `heterodimer_info` is
+  given.
 - {func}`scviva.tl.harreman.hs.compute_local_correlation` works over blocks of genes
   (`chunk_memory_gb=4.0` by default, or `gene_chunk_size=`; `chunk_memory_gb=None` for one pass),
   also in the permutation test. Results match to round-off.
@@ -67,19 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **DiagVI: the default classification loss is now LogitNorm** (`classification_loss="logitnorm"`,
-  logit classifiers, `logitnorm_tau=0.1`). Pass `classification_loss="ce"` to train as earlier
-  releases did. Models saved before the option existed load with `"ce"`, the loss they were
-  trained with.
+- **DiagVI: the default classification loss is now LogitNorm.** Pass
+  `classification_loss="ce"` to train as earlier releases did. Models saved before the option
+  existed load with `"ce"`.
 - Harreman is faster and uses less memory, with unchanged results (to round-off):
-  - cell-cell communication permutation tests (CSR weights, fewer sparse products; 30k cells,
-    CPU: 42 s -> 8 s);
-  - `compute_ct_cell_communication` works on each cell-type pair's block of the graph
-    (500k cells, 20 types: 4.7 h / 250 GB -> 19 min / 56 GB on CPU, 41 s on GPU);
-  - Hotspot centering and module / super-module scores (1M cells: 96 s -> 17 s; 952k-bead
-    Slide-seq pairwise correlation: 109 GB -> 32 GB);
-  - `compute_knn_graph` (1M cells: 23 s -> 16 s) and `HarremanAnalysis.setup` under pandas 3
-    (20-45 min -> 4 s).
+    - cell-cell communication permutation tests (30k cells, CPU: 42 s -> 8 s);
+    - `compute_ct_cell_communication` works on each cell-type pair's block of the graph
+      (500k cells, 20 types: 4.7 h / 250 GB -> 19 min / 56 GB on CPU, 41 s on GPU);
+    - Hotspot centering and module / super-module scores (1M cells: 96 s -> 17 s; 952k-bead
+      Slide-seq pairwise correlation: 109 GB -> 32 GB);
+    - `compute_knn_graph` (1M cells: 23 s -> 16 s) and `HarremanAnalysis.setup` under pandas 3
+      (20-45 min -> 4 s).
 - VISION: `find_knn` searches up to 3 dimensions exactly, `VisionAnalysis.setup` searches
   neighbors once, and signature scores are ranked with average ranks for ties before Geary's C,
   as in R VISION.
@@ -97,18 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unused outputs are no longer stored: `uns["cell_types"]` and the per-permutation
   `perm_cs_a` / `perm_cs_b` scores.
 - The `vision` extra installs `ete3` on Python < 3.13 only.
-- The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
-  Getting started, Guides (tutorials, user guide, developer documentation, architecture, FAQ),
-  Reference (API, models) and Project, with a new citation page, following
-  [scvi-tools#4091](https://github.com/scverse/scvi-tools/pull/4091). The Colab launch button on
-  tutorial pages, the download and full screen buttons, and the tutorial filters are kept, and
-  `[source]` links now point to GitHub instead of highlighted copies of the code.
+- The documentation is built with `scverse-doc` on Sphinx 9 with its sidebar layout (Getting
+  started, Guides, Reference, Project) and a new citation page, following
+  [scvi-tools#4091](https://github.com/scverse/scvi-tools/pull/4091). Colab, download and full
+  screen buttons and tutorial filters are kept; `[source]` links point to GitHub.
 
 ### Fixed
 
-- **DiagVI: `predict_celltype` no longer applies a second softmax.** With the default
-  classifiers, `probabilities` and `confidence` were the softmax of probabilities, compressed
-  toward uniform. They are now the classifier's probabilities. `predictions` are unchanged.
+- **DiagVI: `predict_celltype` no longer applies a second softmax**, so `probabilities` and
+  `confidence` are the classifier's probabilities. `predictions` are unchanged.
 - The parametric test of `compute_ct_cell_communication` is calibrated: its variance, mean and
   metabolite covariances are now exact (false-positive rate was 0.11-0.27, up to 0.5 for genes
   absent from the receiver type). Recompute parametric cell-type-aware results.
@@ -121,6 +97,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HarremanAnalysis(adata, model=resolvi_model)` ignored the denoised layer. It is now the
   default layer of `compute_cell_communication`, and the parametric test on it raises (use
   `test="non-parametric"`). Results with a resolVI model change.
+- `compute_gene_pairs`:
+    - replaces the gene pairs of an earlier call instead of keeping them;
+    - keeps the database gene order, so `uns["gene_pairs"]`, `uns["gene_pairs_per_metabolite"]`
+      and plot axes no longer change with `PYTHONHASHSEED` (statistics unchanged);
+    - no longer fails ("The truth value of an array ... is ambiguous") when heterodimer subunits
+      have different direction codes (SLC3A1/SLC7A9 for L-lysine and L-ornithine in HarremanDB v2
+      with `use_directionality=True`). A specific direction wins over import+export; import mixed
+      with export gives import+export.
 - Ligand-receptor results are grouped by CellChat pathway again (a pandas 3 copy-on-write no-op).
 - pandas 3: `compute_cell_communication(mode="cell_type")` with a `sample_key` no longer raises
   a `KeyError`.
@@ -142,46 +126,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `plot_vision_de_results` / `plot_ct_interacting_cell_scores(deconv_adata=...)`.
 - Metabolite scores no longer mix gene pairs of different cell-type pairs when the `uns`
   tables differ in order.
-- `compute_gene_pairs` replaces the gene pairs of an earlier call instead of keeping them.
 - `read_h5ad` returns integer gene indices in the cell-type gene-pair tables.
 - Invalid options are checked before `adata` is modified.
 - Plots: `figsize` of the interacting-cell-score maps, colorbar labels of the clustered heatmaps,
   separate `uns` keys for the two correlation methods, and no log2 warning in
   `integrate_vision_hotspot_results`.
-- `SpatialStereoscope.from_rna_model` accepts spatial data whose genes are a subset of the genes
-  of the reference `RNAStereoscope` model, in any order: the gene-specific parameters of the
-  reference are matched by gene name. Before, the parameters were used as they were, so a subset
-  failed in `train()` with a broadcasting error and reordered genes were silently mismatched.
-  Genes absent from the reference now raise a `ValueError` that says how many genes are shared.
-  This makes pretrained scvi-hub references usable on spatial data that lacks some of their genes.
-- `DestVI.from_rna_model` checks that the spatial data has the same genes, in the same order, as
-  the reference `CondSCVI` model and raises a `ValueError` with the gene counts and the fix.
-  Before, only the number of genes was compared, so different or reordered genes with the same
-  count were silently mismatched. A subset is not accepted, because the CondSCVI decoder
-  normalizes expression over all of its genes.
+- `SpatialStereoscope.from_rna_model` matches the reference `RNAStereoscope` parameters by gene
+  name, so spatial data with a subset of the reference genes, in any order, works (before: a
+  broadcasting error in `train()`, or silently mismatched genes). Genes absent from the
+  reference raise a `ValueError`. Pretrained scvi-hub references now work on spatial data that
+  lacks some of their genes.
+- `DestVI.from_rna_model` raises a `ValueError` unless the spatial data has the same genes, in
+  the same order, as the reference `CondSCVI` model (before, only the gene count was compared).
+  A subset is not accepted: the CondSCVI decoder normalizes over all of its genes.
 - `ResolVI.setup_anndata(..., prepare_data=True)` now stores each cell's true k nearest spatial
-  neighbors in `obsm["index_neighbor"]`, with squared Euclidean distances in
-  `obsm["distance_neighbor"]`. Before, the scanpy distance graph was squared with `**`, which on
-  a sparse matrix is the matrix power, so cells got neighbors of neighbors (almost no overlap
-  with the true spatial kNN). Neighbors cached in an AnnData by an older release are recomputed
-  on the next `setup_anndata` call. resolVI models trained with `prepare_data=True` should be
-  retrained.
-- `ResolVI.setup_anndata(..., prepare_data=True)` no longer stores a cell as its own spatial
-  neighbor. With more than a few thousand cells (scanpy's approximate search), or with
-  rapids-singlecell, the neighbor graph holds each cell's zero distance to itself, so the cell
-  took the first of its `n_neighbors` slots and the farthest true neighbor was dropped. On a
-  117,000-cell Xenium section this raised the mean inferred diffusion proportion from 0.04 to
-  0.38. Cached neighbors are recomputed on the next `setup_anndata` call, and resolVI models
-  trained on such data with `prepare_data=True` should be retrained.
-- `pip install "scviva-tools[all]"` works on macOS and Windows again. The RAPIDS packages in the
-  `rapids`, `rapids-cuda12` and `rapids-cuda13` extras (cuML, cuGraph, cuPy, rapids-singlecell)
-  are now installed only on Linux, the only platform RAPIDS supports. Before, `[all]` pulled in
-  `cupy`, whose source build fails on macOS with `Error: macOS is no longer supported`.
-- `import scviva` now loads the `data`, `external`, `model`, `module`, `train` and `utils`
-  subpackages, as `import scvi` does, so `scviva.model.ResolVI`, `scviva.external.Tangram`
-  and similar paths work without a separate import. Before, they raised
-  `AttributeError: module 'scviva' has no attribute 'model'` unless the submodule had already
-  been imported elsewhere, for example by `from scviva.model._resolvi import ResolVI`.
+  neighbors (`obsm["index_neighbor"]`, squared Euclidean `obsm["distance_neighbor"]`), without
+  the cell itself. Before, a sparse matrix power (`**`) gave neighbors of neighbors, and with
+  scanpy's approximate search or rapids-singlecell a cell could be its own neighbor (on a
+  117k-cell Xenium section, mean diffusion proportion 0.04 -> 0.38). Cached neighbors are
+  recomputed on the next `setup_anndata` call; retrain resolVI models fit with
+  `prepare_data=True`.
+- `pip install "scviva-tools[all]"` works on macOS and Windows again: the RAPIDS packages of the
+  `rapids`, `rapids-cuda12` and `rapids-cuda13` extras are installed only on Linux (before,
+  `cupy` failed to build on macOS).
+- `import scviva` loads the `data`, `external`, `model`, `module`, `train` and `utils`
+  subpackages, as `import scvi` does, so paths like `scviva.model.ResolVI` work without a
+  separate import (before: `AttributeError`).
 
 ### Removed
 
@@ -259,19 +229,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **VISION, checked against R VISION:**
-  - protein one-vs-all results are stored (they were discarded);
-  - degenerate two-site contingency tables are not significant, as in R;
-  - gene importance uses covariance, as in R, instead of Pearson correlation;
-  - Wilcoxon continuity correction in one-vs-all tests, p-values clipped to 1;
-  - one joint BH-FDR over numeric and categorical meta-variable tests per group;
-  - signature clustering is a BIC-selected Gaussian mixture (as R's `Mclust` "EII");
-  - `sig_norm_method` is used for the Geary's C null signatures;
-  - micro-clustering `K` and `filter_threshold` defaults follow R;
-  - `pool_metadata` gives `0.0`, not `NaN`, for absent categories;
-  - dense signature scores were inflated by `sqrt(n_genes)`;
-  - a log-transformed `norm_data_key` is no longer transformed again;
-  - `device="cpu"` is deterministic, and clustering, K-means and the null are seeded
-    (`random_state=0`).
+    - protein one-vs-all results are stored (they were discarded);
+    - degenerate two-site contingency tables are not significant, as in R;
+    - gene importance uses covariance, as in R, instead of Pearson correlation;
+    - Wilcoxon continuity correction in one-vs-all tests, p-values clipped to 1;
+    - one joint BH-FDR over numeric and categorical meta-variable tests per group;
+    - signature clustering is a BIC-selected Gaussian mixture (as R's `Mclust` "EII");
+    - `sig_norm_method` is used for the Geary's C null signatures;
+    - micro-clustering `K` and `filter_threshold` defaults follow R;
+    - `pool_metadata` gives `0.0`, not `NaN`, for absent categories;
+    - dense signature scores were inflated by `sqrt(n_genes)`;
+    - a log-transformed `norm_data_key` is no longer transformed again;
+    - `device="cpu"` is deterministic, and clustering, K-means and the null are seeded
+      (`random_state=0`).
 - VISION: BH-FDR order, tie correction and NaN in `diffexp`; KNN self-loops; `use_raw` and
   signature-splitting regressions.
 - VISION: identifier-like `obs` columns are no longer used as metadata (they crashed
