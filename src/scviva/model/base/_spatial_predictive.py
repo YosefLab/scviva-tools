@@ -157,14 +157,18 @@ class SpatialPredictiveMixin:
             adata=adata, indices=indices_, shuffle=False, batch_size=batch_size
         )
 
-        sampled_prediction = self.sample_posterior(
-            input_dl=dl,
-            model=self.module.model_corrected,
-            return_sites=["probs_prediction"],
-            summary_frequency=summary_frequency,
-            num_samples=n_samples,
-            return_samples=True,
-        )
+        # The data loader already iterates over the neighbors of the requested cells. Their
+        # predicted cell type only depends on their own latent, and the corrected model has no
+        # diffusion, so do not also fetch and encode the neighbors of each neighbor.
+        with self.module.skip_neighbors():
+            sampled_prediction = self.sample_posterior(
+                input_dl=dl,
+                model=self.module.model_corrected,
+                return_sites=["probs_prediction"],
+                summary_frequency=summary_frequency,
+                num_samples=n_samples,
+                return_samples=True,
+            )
         flat_neighbor_abundance_ = sampled_prediction["posterior_samples"]["probs_prediction"]
         neighbor_abundance_ = flat_neighbor_abundance_.reshape(
             n_samples, len(indices), n_neighbors, -1

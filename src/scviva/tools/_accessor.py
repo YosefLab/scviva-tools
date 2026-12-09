@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import warnings
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -9,7 +10,9 @@ if TYPE_CHECKING:
     from typing import Any
 
 
-def adata_delegate(module: str, name: str, *, note: str | None = None) -> Callable[..., Any]:
+def adata_delegate(
+    module: str, name: str, *, note: str | None = None, deprecated: str | None = None
+) -> Callable[..., Any]:
     """Build an accessor method that forwards to ``module.name`` on the parent's AnnData.
 
     The returned method exposes the target's signature and docstring (with ``adata``
@@ -25,6 +28,8 @@ def adata_delegate(module: str, name: str, *, note: str | None = None) -> Callab
         Name of the target function. Its first parameter must be ``adata``.
     note
         Optional extra paragraph inserted after the forwarding note (e.g. a deprecation).
+    deprecated
+        If given, the method emits this message as a ``FutureWarning`` when called.
     """
     target = getattr(importlib.import_module(module), name)
     params = list(inspect.signature(target).parameters.values())
@@ -32,6 +37,8 @@ def adata_delegate(module: str, name: str, *, note: str | None = None) -> Callab
         raise TypeError(f"{module}.{name} must take `adata` as its first parameter")
 
     def method(self, adata=None, **kwargs):
+        if deprecated:
+            warnings.warn(deprecated, FutureWarning, stacklevel=2)
         func = getattr(importlib.import_module(module), name)
         return func(self._resolve(adata), **kwargs)
 

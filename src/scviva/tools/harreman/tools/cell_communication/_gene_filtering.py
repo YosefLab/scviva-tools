@@ -15,6 +15,8 @@ from statsmodels.stats.multitest import multipletests
 
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
 
+from ._stats import _pair_key
+
 
 def apply_gene_filtering(
     adata: AnnData,
@@ -47,16 +49,18 @@ def apply_gene_filtering(
         If True, filters genes based on sparsity across all cells.
     threshold : float, optional (default: 0.2)
         Minimum fraction of cells in which the gene must be expressed.
-    autocorrelation_filt : str, optional (default: False)
+    autocorrelation_filt : bool, optional (default: False)
         If True, filters genes based on spatial autocorrelation significance.
-    expression_filt : str, optional (default: False)
+    expression_filt : bool, optional (default: False)
         If True, filters genes based on expression in each cell type.
-    de_filt : str, optional (default: False)
+    de_filt : bool, optional (default: False)
         If True, filters genes based on differential expression between each cell type and the
         rest.
     umi_counts_obs_key : str, optional
-        Key in `adata.obs` with total UMI counts per cell. If `None`, inferred from the
-        expression matrix.
+        Key in `adata.obs` with the per-cell library size used by the expression model of the
+        autocorrelation filter (e.g. ``"total_counts"``). If `None`, the library size is the
+        per-cell sum over the database genes only, and a warning is emitted when that is a
+        subset of the genes and ``model`` is not ``"none"``.
     device : torch.device, optional
         Device to use for computation (e.g., CUDA or CPU). Defaults to GPU if available.
     verbose : bool, optional (default: False)
@@ -266,21 +270,42 @@ def de_threshold(
     counts_ct: np.ndarray, counts_no_ct: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute differential-expression statistics for cell-type counts."""
-    stat = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").statistic
-            for i in range(counts_ct.shape[0])
-        ]
-    )
-    pval = np.array(
-        [
-            mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater").pvalue
-            for i in range(counts_ct.shape[0])
-        ]
-    )
+    tests = [
+        mannwhitneyu(counts_ct[i], counts_no_ct[i], alternative="greater")
+        for i in range(counts_ct.shape[0])
+    ]
+    stat = np.array([t.statistic for t in tests])
+    pval = np.array([t.pvalue for t in tests])
     cd = cohens_d(counts_ct, counts_no_ct)
 
     return stat, pval, cd
+
+
+def _complex_direction_code(codes) -> float:
+    """Combine the direction codes of a complex's subunits into one code.
+
+    Codes follow ``adata.varm["database"]``: ``-1`` import (or receptor), ``1`` export (or
+    ligand), ``2`` import and export, ``0`` not involved. Zeros are ignored, and the nonzero
+    codes are combined as follows:
+
+    - no nonzero code: ``0`` (the complex is not involved);
+    - a single code: that code;
+    - ``{v, 2}`` with ``v`` in ``{-1, 1}``: ``v``, the specific direction. A subunit annotated
+      as bidirectional does not contradict one annotated with a single direction;
+    - both ``-1`` and ``1``: ``2``, as the subunits disagree on the direction.
+
+    With ``use_directionality=True``, HarremanDB v2 gives SLC3A1/SLC7A9 mixed codes (``2`` and
+    ``-1``) for L-lysine and L-ornithine, which this rule resolves to import (``-1``).
+    """
+    nonzero = {float(c) for c in codes if c != 0}
+    if not nonzero:
+        return 0.0
+    if len(nonzero) == 1:
+        return nonzero.pop()
+    directional = nonzero & {1.0, -1.0}
+    if len(directional) == 1:
+        return directional.pop()
+    return 2.0
 
 
 def compute_gene_pairs(
@@ -324,8 +349,8 @@ def compute_gene_pairs(
     Returns
     -------
     None
-        Results are stored in the following keys in `adata.uns`: `lcs`, `lc_zs`,
-        `lc_z_pvals`, and `lc_z_FDR`.
+        Results are stored in `adata.uns`: `gene_pairs`, `gene_pairs_per_metabolite` and, for
+        cell-type-specific analyses, `cell_type_pairs` and `gene_pairs_per_ct_pair`.
     """
     start = time.time()
     if verbose:
@@ -423,6 +448,10 @@ def compute_gene_pairs(
     gene_pairs = []
     ct_pairs = []
     gene_pairs_per_ct_pair = {} if ct_specific else None
+    # Sets beside the lists above, for membership tests in constant time; the lists keep the order.
+    gene_pair_keys = set()
+    ct_pairs_seen = set()
+    filtered_genes_ct_sets = {ct: set(ct_genes) for ct, ct_genes in filtered_genes_ct.items()}
 
     if adata.uns["database"] == "both":
         metabolites_set = set(adata.uns["metabolite_database"].Metabolite)
@@ -461,12 +490,12 @@ def compute_gene_pairs(
                             tuple(genes_list)
                         ]
 
-            combos = (
-                set(itertools.combinations_with_replacement(metab_genes, 2))
-                | set(itertools.permutations(metab_genes, 2))
-                if ct_specific
-                else set(itertools.combinations_with_replacement(metab_genes, 2))
-            )
+            # dict.fromkeys deduplicates in insertion order; a set's iteration order depends
+            # on PYTHONHASHSEED, which made the gene-pair order change from run to run.
+            combos = itertools.combinations_with_replacement(metab_genes, 2)
+            if ct_specific:
+                combos = itertools.chain(combos, itertools.permutations(metab_genes, 2))
+            combos = dict.fromkeys(combos)
             all_pairs = [
                 (list(x) if isinstance(x, tuple) else x, list(y) if isinstance(y, tuple) else y)
                 for x, y in combos
@@ -477,7 +506,6 @@ def compute_gene_pairs(
             ligand = ligand[0] if len(ligand) == 1 else ligand
             receptor = adata.uns["receptor"].loc[metabolite].dropna().tolist()
             receptor = receptor[0] if len(receptor) == 1 else receptor
-            # if len(ligand) == 0 or len(receptor) == 0:
             if not ligand or not receptor:
                 continue
             all_pairs = (
@@ -490,15 +518,7 @@ def compute_gene_pairs(
             def extract_val(var, metabolite):
                 if isinstance(var, str):
                     return database.at[var, metabolite]
-                else:
-                    vals = list(
-                        {
-                            database.at[v, metabolite]
-                            for v in var
-                            if database.at[v, metabolite] != 0
-                        }
-                    )
-                    return vals[0] if len(vals) == 1 else vals
+                return _complex_direction_code(database.at[v, metabolite] for v in var)
 
             val1 = extract_val(var1, metabolite)
             val2 = extract_val(var2, metabolite)
@@ -514,31 +534,39 @@ def compute_gene_pairs(
             gene_pairs_per_metabolite[metabolite]["gene_pair"].append((var1, var2))
             gene_pairs_per_metabolite[metabolite]["gene_type"].append((type1, type2))
 
-            if (var1, var2) not in gene_pairs:
+            pair_key = _pair_key((var1, var2))
+            if pair_key not in gene_pair_keys:
+                gene_pair_keys.add(pair_key)
                 gene_pairs.append((var1, var2))
                 if ct_specific:
                     for ct1, ct2 in cell_type_pairs:
                         in_ct1 = (
-                            var1 in filtered_genes_ct[ct1]
+                            var1 in filtered_genes_ct_sets[ct1]
                             if isinstance(var1, str)
-                            else any(v in filtered_genes_ct[ct1] for v in var1)
+                            else any(v in filtered_genes_ct_sets[ct1] for v in var1)
                         )
                         in_ct2 = (
-                            var2 in filtered_genes_ct[ct2]
+                            var2 in filtered_genes_ct_sets[ct2]
                             if isinstance(var2, str)
-                            else any(v in filtered_genes_ct[ct2] for v in var2)
+                            else any(v in filtered_genes_ct_sets[ct2] for v in var2)
                         )
                         if in_ct1 and in_ct2:
-                            if (ct1, ct2) not in ct_pairs:
+                            if (ct1, ct2) not in ct_pairs_seen:
+                                ct_pairs_seen.add((ct1, ct2))
                                 ct_pairs.append((ct1, ct2))
                             gene_pairs_per_ct_pair.setdefault((ct1, ct2), []).append((var1, var2))
 
     # Save results
-    adata.uns.setdefault("gene_pairs", gene_pairs)
+    # Assigned, not `setdefault`: a second call (other filters, database or cell-type pairs)
+    # must not keep the pairs of the first.
+    adata.uns["gene_pairs"] = gene_pairs
     if ct_specific:
-        adata.uns.setdefault("cell_type_pairs", ct_pairs)
-        adata.uns.setdefault("gene_pairs_per_ct_pair", gene_pairs_per_ct_pair)
-    adata.uns.setdefault("gene_pairs_per_metabolite", gene_pairs_per_metabolite)
+        adata.uns["cell_type_pairs"] = ct_pairs
+        adata.uns["gene_pairs_per_ct_pair"] = gene_pairs_per_ct_pair
+    else:
+        adata.uns.pop("cell_type_pairs", None)
+        adata.uns.pop("gene_pairs_per_ct_pair", None)
+    adata.uns["gene_pairs_per_metabolite"] = gene_pairs_per_metabolite
 
     if verbose:
         print("Finished computing gene pairs in %.3f seconds" % (time.time() - start))

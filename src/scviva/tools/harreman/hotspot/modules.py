@@ -1,10 +1,11 @@
 import time
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 import torch
 from anndata import AnnData
-from scipy.cluster.hierarchy import linkage
+from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import norm, zscore
 from sklearn.decomposition import PCA
@@ -12,10 +13,10 @@ from statsmodels.stats.multitest import multipletests
 from tqdm import tqdm
 
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
-from scviva.tools.harreman.tools.knn import make_weights_non_redundant
+from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
 
-from .local_autocorrelation import center_counts_torch
+from .local_autocorrelation import _spmm, standardize_counts
 
 
 def calculate_module_scores(
@@ -30,8 +31,10 @@ def calculate_module_scores(
     ----------
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
+
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'DANB', 'normal')
+        - 'model': statistical model used to normalize expression ('danb', 'normal',
+          'bernoulli' or 'none')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules_dict': dictionary mapping module IDs (as strings) to lists of gene names
     device : torch.device, optional
@@ -49,7 +52,6 @@ def calculate_module_scores(
     """
     start = time.time()
     device = resolve_device(device)
-    device = resolve_device(device)
 
     layer_key = adata.uns["layer_key"]
     model = adata.uns["model"]
@@ -66,6 +68,9 @@ def calculate_module_scores(
     if verbose:
         print(f"Computing scores for {len(modules_to_compute)} modules...")
 
+    # Graph operators are the same for every module: build them once
+    smoothing = _smoothing_operators(adata, device)
+
     module_scores = {}
     gene_loadings = pd.DataFrame(index=adata.var_names)
     gene_modules = {}
@@ -79,6 +84,7 @@ def calculate_module_scores(
             model,
             umi_counts,
             device,
+            smoothing=smoothing,
         )
 
         module_name = f"Module {module}" if "Module" not in module else module
@@ -88,8 +94,7 @@ def calculate_module_scores(
 
     module_scores = pd.DataFrame(module_scores)
 
-    # `obs_names` is identical between `adata` and `adata.raw` (only `var` differs);
-    # `Raw` has no `.obs` attribute, so this must not branch on `use_raw`.
+    # `obs_names` is the same for `adata` and `adata.raw` (only `var` differs).
     module_scores.index = adata.obs_names
 
     adata.obsm["module_scores"] = module_scores
@@ -102,8 +107,26 @@ def calculate_module_scores(
     return
 
 
-def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9):
-    """counts_sub: row-subset of counts matrix with genes in the module.
+def _smoothing_operators(adata, device):
+    """(W + W^T) as CSR and the per-cell weight sums used to smooth module counts."""
+    dtype = stats_dtype(device)
+    weights = get_non_redundant_weights(adata).tocoo()
+    weights = torch.sparse_coo_tensor(
+        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
+        torch.tensor(weights.data, dtype=dtype, device=device),
+        torch.Size(weights.shape),
+        device=device,
+    )
+    w_sym = (weights + weights.transpose(0, 1)).coalesce().to_sparse_csr()
+    weights_sum = (
+        torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
+    )  # shape (cells,)
+    weights_sum[weights_sum == 0] = 1.0
+    return w_sym, weights_sum
+
+
+def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9, smoothing=None):
+    """Smoothed, standardized expression of ``genes`` (genes x cells) used to score a module.
 
     ``adata`` must be the *full* (unsliced) object, not a gene-subset view:
     ``adata[:, genes].raw.X`` silently ignores the gene subset when
@@ -112,13 +135,9 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9)
     """
     dtype = stats_dtype(device)
 
-    # Get the weights matrix
-    weights = make_weights_non_redundant(adata.obsp["weights"]).tocoo()
-    weights = torch.sparse_coo_tensor(
-        torch.tensor(np.vstack((weights.row, weights.col)), dtype=torch.long, device=device),
-        torch.tensor(weights.data, dtype=dtype, device=device),
-        torch.Size(weights.shape),
-        device=device,
+    # Graph operators (pass ``smoothing`` from :func:`_smoothing_operators` to reuse them)
+    w_sym, weights_sum = (
+        smoothing if smoothing is not None else _smoothing_operators(adata, device)
     )
 
     # Get gene expression counts for the module (dense)
@@ -130,24 +149,12 @@ def compute_scores(adata, genes, layer_key, model, num_umi, device, _lambda=0.9)
 
     # Center values
     sample_specific = "sample_key" in adata.uns.keys()
-    if sample_specific:
-        sample_key = adata.uns["sample_key"]
-        for sample in adata.obs[sample_key].unique():
-            subset = np.where(adata.obs[sample_key] == sample)[0]
-            counts_sub[:, subset] = center_counts_torch(
-                counts_sub[:, subset], num_umi[subset], model
-            )
-    else:
-        counts_sub = center_counts_torch(counts_sub, num_umi, model)
+    counts_sub = standardize_counts(
+        adata, counts_sub, model, num_umi, sample_specific, inplace=True
+    )
 
     # Smooth the counts using weights
-    out = torch.matmul(
-        weights + weights.transpose(0, 1), counts_sub.T
-    )  # (cells x cells) @ (cells x genes)^T = (cells x genes)^T
-    weights_sum = (
-        torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
-    )  # shape (cells,)
-    weights_sum[weights_sum == 0] = 1.0
+    out = _spmm(w_sym, counts_sub.T)  # (cells x genes)
     out = out / weights_sum[:, None]  # normalize
     cc_smooth = _lambda * out.T + (1 - _lambda) * counts_sub  # (genes x cells)
 
@@ -587,8 +594,10 @@ def calculate_super_module_scores(
     ----------
     adata : AnnData
         Annotated data object (AnnData). Required fields in `adata.uns`:
+
         - 'layer_key': name of the layer from which to extract the expression matrix
-        - 'model': statistical model used to normalize expression (e.g., 'DANB', 'normal')
+        - 'model': statistical model used to normalize expression ('danb', 'normal',
+          'bernoulli' or 'none')
         - 'umi_counts': total UMI counts per cell
         - 'gene_modules': dictionary mapping module IDs (as strings) to lists of gene names
     super_module_dict: dict
@@ -628,6 +637,9 @@ def calculate_super_module_scores(
     if verbose:
         print(f"Computing scores for {len(super_module_dict.keys())} super-modules...")
 
+    # Graph operators are the same for every super-module: build them once
+    smoothing = _smoothing_operators(adata, device)
+
     super_module_scores = {}
     gene_loadings_sm = pd.DataFrame(index=adata.var_names)
     gene_modules_sm = {}
@@ -652,6 +664,7 @@ def calculate_super_module_scores(
             model,
             umi_counts,
             device,
+            smoothing=smoothing,
         )
 
         super_module_scores[super_module] = scores
@@ -660,14 +673,104 @@ def calculate_super_module_scores(
 
     super_module_scores = pd.DataFrame(super_module_scores)
     if not super_module_scores.empty:
-        # See the analogous fix in calculate_module_scores above: `Raw` has no
-        # `.obs`, and `obs_names` never differs between `adata`/`adata.raw`.
         super_module_scores.index = adata.obs_names
 
     adata.varm["gene_loadings_sm"] = gene_loadings_sm
     adata.obsm["super_module_scores"] = super_module_scores
     adata.uns["gene_modules_sm"] = gene_modules_sm
 
-    print("Finished computing super-module scores in %.3f seconds" % (time.time() - start))
+    if verbose:
+        print("Finished computing super-module scores in %.3f seconds" % (time.time() - start))
 
     return
+
+
+def group_modules_by_correlation(
+    adata: AnnData,
+    threshold: float = 0.5,
+    cor_method: Literal["pearson", "spearman"] = "pearson",
+    linkage_method: Literal["average", "single", "complete"] = "average",
+    verbose: bool | None = False,
+) -> dict[int, list[int]]:
+    """
+    Group Hotspot modules into super-modules by clustering their module scores.
+
+    Modules are clustered the way :func:`create_modules` clusters genes, one level up:
+    module-module correlations of ``obsm['module_scores']`` are turned into distances
+    (``1 - r``), clustered hierarchically (average linkage by default), and the tree is
+    cut at ``threshold``. With average linkage, two groups of modules are merged only if
+    the mean correlation between their modules is at least ``threshold``. Modules that
+    do not correlate with any other stay as single-module super-modules, so every module
+    keeps a score.
+
+    The result can be passed to :func:`calculate_super_module_scores`. Inspect it next
+    to :func:`~scviva.pl.harreman.module_score_correlation_plot` before using it,
+    and edit it by hand if the grouping does not make biological sense.
+
+    Parameters
+    ----------
+    adata : AnnData
+        Must contain ``obsm['module_scores']`` (from :func:`calculate_module_scores`),
+        with one column per module named ``"Module <id>"``.
+    threshold : float, default 0.5
+        Minimum correlation for modules to be grouped, between -1 and 1. Higher values
+        give more, smaller super-modules; ``1`` groups only perfectly correlated modules.
+    cor_method : {"pearson", "spearman"}, default "pearson"
+        Correlation between module scores across cells.
+    linkage_method : {"average", "single", "complete"}, default "average"
+        How the correlation between two groups of modules is defined when deciding
+        whether to merge them:
+
+        - ``"average"``: mean correlation over all pairs of modules (as in
+          :func:`create_modules`).
+        - ``"single"``: highest correlation of any pair. A module joins a group if it
+          correlates with any one member, so chains of modules can end up together even
+          when their ends do not correlate (connected components of the
+          ``r >= threshold`` graph).
+        - ``"complete"``: lowest correlation of any pair. Every pair of modules in a
+          super-module correlates at least at ``threshold``.
+    verbose : bool, optional (default: False)
+        If True, print the grouping.
+
+    Returns
+    -------
+    dict
+        ``{super-module id: [module ids]}`` with integer ids. Super-modules are numbered
+        from 1, ordered by their lowest module id, and module ids within each
+        super-module are sorted.
+    """
+    if "module_scores" not in adata.obsm:
+        raise KeyError("adata.obsm['module_scores'] not found; run calculate_module_scores first.")
+    if not -1 <= threshold <= 1:
+        raise ValueError(f"threshold must be between -1 and 1, got {threshold}.")
+
+    module_scores = adata.obsm["module_scores"]
+    module_ids = np.array([int(mod.split(" ")[1]) for mod in module_scores.columns])
+
+    if len(module_ids) < 2:
+        labels = np.ones(len(module_ids), dtype=int)
+    else:
+        # Constant module scores have undefined correlations: treat them as uncorrelated
+        cor = module_scores.corr(method=cor_method).to_numpy()
+        cor = np.nan_to_num(cor, nan=0.0)
+
+        # Correlation -> distance, as in create_modules (offset = highest possible r)
+        dd = cor / 2 + cor.T / 2  # just in case slightly not symmetric
+        np.fill_diagonal(dd, 0)
+        condensed = squareform(dd) * -1
+        offset = 1.0
+        condensed += offset
+        Z = linkage(condensed, method=linkage_method)
+
+        # Cut where the (linkage-defined) group correlation drops below the threshold
+        labels = fcluster(Z, t=offset - threshold, criterion="distance")
+
+    groups = sorted(sorted(module_ids[labels == lab].tolist()) for lab in np.unique(labels))
+    super_module_dict = dict(enumerate(groups, start=1))
+
+    if verbose:
+        print(f"Grouped {len(module_ids)} modules into {len(super_module_dict)} super-modules:")
+        for sm, mods in super_module_dict.items():
+            print(f"  Super-module {sm}: modules {mods}")
+
+    return super_module_dict

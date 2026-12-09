@@ -169,12 +169,15 @@ def plot_vision_de_results(
     Parameters
     ----------
     adata : AnnData
-        AnnData object containing the one-vs-all results for ``var``:
+        AnnData object with the one-vs-all results of
+        ``VisionAnalysis.compute_differential_expression`` for ``var``:
 
-        - for ``type="observations"``: ``uns['one_vs_all_obs_cols_{var}_scores']`` and
-          ``uns['one_vs_all_obs_cols_{var}_pvals']``
-        - for ``type="signatures"``: ``uns['one_vs_all_signatures_{var}_scores']`` and
-          ``uns['one_vs_all_signatures_{var}_padj']``
+        - for ``type="signatures"``: ``uns['vision_signature_differential'][var]``
+          (``scores``, masked by ``pvals_adj``)
+        - for ``type="observations"``: the numeric table
+          ``uns['vision_meta_differential'][var]['numeric']`` (``scores``, masked by ``fdr``)
+
+        The scores are the Wilcoxon AUC in [0, 1] (0.5: no difference).
     type : {"observations", "signatures"}
         Which differential results to plot. Must be set; ``None`` raises a
         ``ValueError``.
@@ -196,22 +199,24 @@ def plot_vision_de_results(
     if type not in ["observations", "signatures"]:
         raise ValueError('The "type" variable should be one of ["observations", "signatures"].')
 
-    type_score_str = (
-        f"one_vs_all_obs_cols_{var}_scores"
-        if type == "observations"
-        else f"one_vs_all_signatures_{var}_scores"
-    )
-    type_pval_str = (
-        f"one_vs_all_obs_cols_{var}_pvals"
-        if type == "observations"
-        else f"one_vs_all_signatures_{var}_padj"
-    )
+    if type == "signatures":
+        table = adata.uns.get("vision_signature_differential", {}).get(var)
+        pval_col = "pvals_adj"
+    else:
+        table = adata.uns.get("vision_meta_differential", {}).get(var, {}).get("numeric")
+        pval_col = "fdr"
+    if table is None:
+        raise KeyError(
+            f"No one-vs-all {type} results for {var!r} in adata.uns; run "
+            "VisionAnalysis.compute_differential_expression() first."
+        )
 
-    mask = adata.uns[type_pval_str] < 0.05
+    scores = table.pivot(index="names", columns="group", values="scores")
+    mask = table.pivot(index="names", columns="group", values=pval_col).reindex_like(scores) < 0.05
 
     plt.figure(figsize=figsize)
     sns.heatmap(
-        adata.uns[type_score_str],
+        scores,
         mask=~mask,
         cmap=cmap,
         annot=mask.map(lambda x: "*" if x else ""),

@@ -12,7 +12,7 @@ The advantages of Harreman include:
 
 The limitations of Harreman include:
 
--   Requires spatial coordinates to be available in `adata.obsm["spatial"]`.
+-   Requires coordinates in `adata.obsm` to build the neighbor graph: spatial coordinates for cell-cell communication; the Hotspot steps also accept a latent embedding (see Usage).
 -   Cell communication inference requires a ligand-receptor or metabolite transporter database.
 
 ```{topic} Tutorials:
@@ -30,9 +30,9 @@ The limitations of Harreman include:
 
 Harreman operates in three main steps:
 
-1.  **Spatial graph construction** ({func}`~scviva.tl.harreman.tl.compute_knn_graph`): Builds a spatial proximity graph from cell coordinates, supporting both k-nearest neighbors and radius-based neighborhoods, with optional Gaussian kernel weighting.
-2.  **Local autocorrelation** ({func}`~scviva.tl.harreman.hs.compute_local_autocorrelation`): Identifies spatially variable genes using the local autocorrelation statistic from the Hotspot algorithm (DeTomaso and Yosef, *Cell Systems*, 2021), supporting DANB, Bernoulli, and normal count models.
-3.  **Cell communication** ({func}`~scviva.tl.harreman.tl.compute_cell_communication`): Infers spatially-resolved metabolic exchanges and ligand-receptor interactions between neighboring cells using HarremanDB and CellChatDB.
+1.  **Graph construction** ({func}`~scviva.tl.harreman.tl.compute_knn_graph`): Builds a spatial proximity graph from cell coordinates, supporting both k-nearest neighbors and radius-based neighborhoods, with optional Gaussian kernel weighting. The Hotspot steps (local autocorrelation, pairwise correlation, modules) also run on non-spatial data: build the k-nearest-neighbor graph on a latent embedding such as `obsm["X_pca"]` or an scVI latent instead (see Usage).
+2.  **Local autocorrelation** ({func}`~scviva.tl.harreman.hs.compute_local_autocorrelation`): Identifies spatially variable genes using the local autocorrelation statistic from the Hotspot algorithm (DeTomaso and Yosef, _Cell Systems_, 2021), supporting DANB, Bernoulli, and normal count models.
+3.  **Cell communication** ({func}`~scviva.tl.harreman.tl.compute_cell_communication`, after loading the database with {func}`~scviva.tl.harreman.pp.extract_interaction_db` and building gene pairs with {func}`~scviva.tl.harreman.tl.compute_gene_pairs`): Infers spatially-resolved metabolic exchanges and ligand-receptor interactions between neighboring cells using HarremanDB and CellChatDB.
 
 ## Generative process
 
@@ -116,8 +116,27 @@ harreman.hs.compute_local_autocorrelation(adata, model="danb")
 # 3. Compute pairwise local correlation
 harreman.hs.compute_local_correlation(adata)
 
-# 4. Infer cell-cell communication
-harreman.tl.compute_cell_communication(adata)
+# 4. Load the interaction database and build the gene pairs to test
+harreman.pp.extract_interaction_db(adata, species="mouse", database="both")
+harreman.tl.compute_gene_pairs(adata, ct_specific=False)
+
+# 5. Infer cell-cell communication
+harreman.tl.compute_cell_communication(adata, model="danb")
+```
+
+For non-spatial data (Hotspot on a latent embedding), build the graph on the embedding and
+leave `sample_key` unset so that cells from different samples can be neighbors. `algorithm`
+selects the neighbor search: the default `"auto"` is exact (a ball tree for 2-3 dimensional
+coordinates, brute force for embeddings) and takes seconds for a few hundred thousand cells.
+`"pynndescent"` is approximate, like Hotspot's `approx_neighbors=True`; it is only slightly
+faster there and can miss neighbors on higher-dimensional embeddings (about 9% of them on 50
+PCs of 177k cells, with default settings), so use it only when the exact search is too slow.
+
+```python
+harreman.tl.compute_knn_graph(adata, compute_neighbors_on_key="X_scVI", n_neighbors=30)
+harreman.hs.compute_local_autocorrelation(adata, layer_key="counts", model="danb")
+harreman.hs.compute_local_correlation(adata)
+harreman.hs.create_modules(adata)
 ```
 
 ## API

@@ -74,6 +74,15 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         Number of hidden layers used for encoder and decoder NNs.
     dropout_rate
         Dropout rate for neural networks.
+    classification_loss
+        Loss of the semi-supervised classifiers on labelled cells: ``"logitnorm"`` (default)
+        or ``"ce"`` (cross-entropy). Pass ``"ce"`` to reproduce models trained before
+        LogitNorm became the default. See
+        :class:`~scviva.external.diagvi._module.DIAGVAE`.
+    logitnorm_tau
+        Temperature of the LogitNorm loss, > 0. Only used with ``classification_loss="logitnorm"``.
+    classifier_logits
+        Whether the classifiers return logits.
     **model_kwargs
         Additional keyword arguments for :class:`~scviva.external.diagvi._module.DIAGVAE`.
 
@@ -97,6 +106,9 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         n_hidden: int = 256,
         n_layers: int = 2,
         dropout_rate: float = 0.1,
+        classification_loss: Literal["ce", "logitnorm"] = "logitnorm",
+        logitnorm_tau: float = 0.1,
+        classifier_logits: bool | None = None,
         **model_kwargs,
     ):
         # Handle MuData input by extracting modalities as dict
@@ -160,6 +172,9 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             n_hidden=n_hidden,
             n_layers=n_layers,
             dropout_rate=dropout_rate,
+            classification_loss=classification_loss,
+            logitnorm_tau=logitnorm_tau,
+            classifier_logits=classifier_logits,
             **model_kwargs,
         )
 
@@ -168,7 +183,8 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             f"n_inputs: {n_inputs}, n_batches: {n_batches}, n_labels: {n_labels}, "
             f"semi_supervised: {semi_supervised}, gmm_priors: {gmm_priors}, "
             f"generative distributions: {generative_distributions}, "
-            f"n_latent: {n_latent}."
+            f"n_latent: {n_latent}, classification_loss: {classification_loss}, "
+            f"classifier_logits: {self.module.classifier_logits}."
         )
 
         self.init_params_ = self._get_init_params(locals())
@@ -629,13 +645,13 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         edge_weight = torch.tensor(edge_weight, dtype=torch.float)
         edge_sign = torch.tensor(edge_sign, dtype=torch.float)
 
-        x = torch.eye(len(all_features))
-
         indices_1 = torch.tensor([feature_to_index[f] for f in ad_1_ft], dtype=torch.long)
         indices_2 = torch.tensor([feature_to_index[f] for f in ad_2_ft], dtype=torch.long)
 
         guidance_graph = Data(
-            x=x,
+            # Nodes carry no features (the graph encoder learns one embedding per node), so
+            # only the node count is stored: an identity feature matrix is quadratic in it.
+            num_nodes=len(all_features),
             edge_index=edge_index,
             edge_weight=edge_weight,
             edge_sign=edge_sign,
@@ -654,6 +670,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         indices: dict[str, Sequence[int]] | None = None,
         batch_size: int = 1024,
         backend: str = "cpu",
+        give_mean: bool = False,
     ) -> dict[str, np.ndarray]:
         """Return the latent space embedding for each dataset.
 
@@ -669,6 +686,10 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         backend
             ``"cpu"`` (default) returns numpy arrays as normal. ``"rapids"`` transfers
             each modality's result to a cupy array (requires ``pip install cuml``).
+        give_mean
+            If ``False`` (default), return one sample from each cell's posterior over
+            its latent, drawn with the global torch random state. If ``True``, return the
+            posterior mean.
 
         Returns
         -------
@@ -699,8 +720,12 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             latent = []
             for tensors in scdl:
                 latent.append(
+                    # only the cell latent is needed: skip the graph encoder
                     self.module.inference(
-                        **self.module._get_inference_input(tensors), mode=input_name
+                        **self.module._get_inference_input(tensors),
+                        mode=input_name,
+                        deterministic=give_mean,
+                        compute_graph=False,
                     )["z"]
                     .cpu()
                     .detach()
@@ -928,11 +953,19 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         batch_offset = 0
         lib_offset = 0
         reconstructed_values = []
+        graph_kwargs = {}
+        if deterministic:
+            # The deterministic graph embeddings (the encoder means) are the same for every
+            # minibatch: encode the graph once rather than per minibatch.
+            device = next(self.module.parameters()).device
+            v_all, mu_all, logvar_all = self.module.encode_graph(device)
+            graph_kwargs = {"v_all": v_all, "mu_all": mu_all, "logvar_all": logvar_all}
         for tensor in dl:
             inference_output = self.module.inference(
                 **self.module._get_inference_input(tensor),
                 mode=query_name,
                 deterministic=deterministic,
+                **graph_kwargs,
             )
             # Use the feature embedding of the other modality for reconstruction
             inference_output["v"] = inference_output["v_other"]
@@ -1168,6 +1201,10 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
 
         non_kwargs.pop("adatas", None)
         kwargs.pop("adatas", None)
+        # Models saved before ``classification_loss`` existed were trained with cross-entropy;
+        # keep that rather than the newer "logitnorm" default.
+        if "classification_loss" not in non_kwargs and "classification_loss" not in kwargs:
+            non_kwargs["classification_loss"] = "ce"
 
         model = cls(adatas, **non_kwargs, **kwargs)
 
@@ -1277,17 +1314,24 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
 
         all_logits = []
         for tensors in dl:
+            # only the cell latent is needed: skip the graph encoder
             z = self.module.inference(
                 **self.module._get_inference_input(tensors),
                 mode=target_modality,
                 deterministic=deterministic,
+                compute_graph=False,
             )["z"]
             logits = classifier(z)
             all_logits.append(logits.cpu())
 
-        # Concatenate all logits and compute predictions
+        # Concatenate all outputs and compute predictions. The classifier returns logits
+        # only if built with `logits=True`; otherwise it already ends in a softmax and
+        # its output are the class probabilities.
         all_logits = torch.cat(all_logits, dim=0)
-        probabilities = torch.nn.functional.softmax(all_logits, dim=-1).numpy()
+        if classifier.logits:
+            probabilities = torch.nn.functional.softmax(all_logits, dim=-1).numpy()
+        else:
+            probabilities = all_logits.numpy()
         predicted_indices = torch.argmax(all_logits, dim=1).numpy()
         confidence = probabilities.max(axis=1)
         predictions = label_categories[predicted_indices]
