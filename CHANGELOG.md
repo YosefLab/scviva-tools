@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **CSDE** (Boyeau et al. 2026): corrected spatial differential expression via
+  prediction-powered inference, ported from JAX to PyTorch. Adds `scviva.tl.CSDEAnalysis`,
+  the functional `scviva.tools.csde.tl.run_csde` API, Poisson and negative-binomial
+  per-class-intercept PPI models, Adam/SGD/L-BFGS optimizers, SpatialData/annotation-directory
+  helpers (`load_annotations`, `prepare_csde_inputs`), a user guide page and a tutorial.
+  `adata_pred` is reindexed to `adata_gt.var_names` before fitting (a `ValueError` is raised if
+  the gene sets differ).
+
 ### Changed
 
+- The `spatial` extra now requires `spatialdata>=0.8`; `spatialdata` 0.7.x crashes on
+  `TableModel.parse()` with `anndata>=0.13`.
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
   embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
   indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are
