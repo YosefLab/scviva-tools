@@ -39,7 +39,8 @@ dependencies = [
   "scipy>=1.12",
   "scvi-tools>=1.5",
   "statsmodels",
-  "torch>=2",
+  # torch 2.16 removed torch.jit.script, which pyro-ppl (<=1.9.2) calls on import
+  "torch>=2,<2.16",
   "tqdm>=4.60",
 ]
 optional-dependencies.all = [ "scviva-tools[rapids,spatial,tutorials]" ]
