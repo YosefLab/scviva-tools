@@ -153,9 +153,12 @@ def test_homomeric_pair_variance_within_one_cell_type():
     )
     _run(adata, center_counts_for_np_test=True, M=1500)
     res = adata.uns["ct_ccc_results"]
-    cs, z = res["p"]["gp"]["cs"][0], res["p"]["gp"]["Z"][0]
-    ratio = (cs / z) ** 2 / res["np"]["gp"]["perm_cs"][0].var(axis=1, ddof=1)
+    cs, z, eg = res["p"]["gp"]["cs"][0], res["p"]["gp"]["Z"][0], res["p"]["gp"]["EG"][0]
+    perm = res["np"]["gp"]["perm_cs"][0]
+    ratio = ((cs - eg) / z) ** 2 / perm.var(axis=1, ddof=1)
     assert np.all((ratio > 0.85) & (ratio < 1.2)), ratio
+    # the null mean (not 0: the standardised values are not mean 0 within the type)
+    np.testing.assert_allclose(eg, perm.mean(axis=1), atol=0.15 * np.sqrt(perm.var(axis=1)).max())
     np.testing.assert_allclose(res["p"]["m"]["Z"][0], z, rtol=1e-10)
 
 
