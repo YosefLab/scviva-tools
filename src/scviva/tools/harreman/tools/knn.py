@@ -75,6 +75,7 @@ def compute_knn_graph(
     random_state: int | np.random.Generator | None = 0,
     n_jobs: int | None = None,
     algorithm: str = "auto",
+    intra_spot_edges: bool = True,
 ):
     """Computes the neighbourhood graph on spatial coordinates or a latent embedding.
 
@@ -139,6 +140,19 @@ def compute_knn_graph(
         embeddings (177k cells, 50 PCs, k=30: 5.5 s vs 2.2 s), while pynndescent's recall drops
         with dimension (0.9994 on a 10-dim scVI latent, 0.906 on 50 PCs), so prefer ``"auto"``.
         Any value other than ``"auto"`` runs on the CPU.
+    intra_spot_edges
+        Deconvolved data only (``adata.uns["deconv_data"]`` with ``obs["barcodes"]``): connect the
+        cell-type observations deconvolved from the same spot to each other, at distance
+        ``spot_diameter / 2``. The neighbourhood between spots is always searched on the spots
+        themselves (see :func:`compute_neighbors`), so ``n_neighbors`` counts neighbouring spots.
+
+    Notes
+    -----
+    On deconvolved data the intra-spot edges link observations whose values were estimated from
+    the same spot, so they are correlated by construction. Cell type-aware communication scores
+    computed on such a graph should be tested with ``permutation="spot"`` (see
+    :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication`), which keeps the
+    observations of a spot together; or the edges should be left out (``intra_spot_edges=False``).
     """
     start = time.time()
 
@@ -186,6 +200,7 @@ def compute_knn_graph(
             n_jobs=n_jobs,
             algorithm=algorithm,
             random_state=random_state,
+            intra_spot_edges=intra_spot_edges,
         )
         graph_built = True
     elif distances_obsp_key is not None:
@@ -198,6 +213,7 @@ def compute_knn_graph(
             distances_obsp_key,
             sample_key,
             verbose,
+            intra_spot_edges=intra_spot_edges,
         )
         graph_built = True
 
@@ -234,8 +250,16 @@ def compute_neighbors(
     n_jobs: int | None = None,
     algorithm: str = "auto",
     random_state: int | np.random.Generator | None = 0,
+    intra_spot_edges: bool = True,
 ) -> None:
     """Compute a nearest-neighbors graph using either radius-based or k-nearest neighbors.
+
+    On deconvolved data (``adata.uns["deconv_data"]`` and ``obs["barcodes"]``, one observation per
+    cell type and spot) the neighbours are searched among the spots (at the mean coordinates of
+    their observations) and every edge between two spots connects all their observations. A
+    search on the observations themselves would spend the ``n_neighbors`` slots on the
+    observations of the same spot (distance 0), leaving fewer neighbouring spots for spots with
+    more cell types.
 
     Parameters
     ----------
@@ -264,6 +288,9 @@ def compute_neighbors(
         CPU search method, see :func:`compute_knn_graph`.
     random_state : int or numpy.random.Generator, optional (default: 0)
         Seed for ``algorithm="pynndescent"``.
+    intra_spot_edges : bool, optional (default: True)
+        Deconvolved data only: connect the observations of the same spot, at distance
+        ``spot_diameter / 2``.
     """
     if compute_neighbors_on_key not in adata.obsm:
         raise ValueError(f"{compute_neighbors_on_key} not found in adata.obsm")
@@ -274,13 +301,34 @@ def compute_neighbors(
     if use_gpu is True and algorithm != "auto":
         raise ValueError(f"use_gpu=True requires algorithm='auto', got {algorithm!r}")
 
-    coords = adata.obsm[compute_neighbors_on_key]
+    coords = np.asarray(adata.obsm[compute_neighbors_on_key])
     n_cells = adata.n_obs
 
     def _graph(c, label=""):
         return _neighbor_graph(
             c, n_neighbors, neighborhood_radius, algorithm, n_jobs, random_state, use_gpu, label
         )
+
+    deconv = bool(adata.uns.get("deconv_data", False)) and "barcodes" in adata.obs
+    if deconv:
+        spot_codes, spot_coords, spot_samples = _spots_of_observations(
+            adata.obs["barcodes"], coords, adata.obs[sample_key] if sample_key else None
+        )
+        if sample_key is not None:
+            adata.uns["sample_key"] = sample_key
+        if verbose:
+            print(f"Searching neighbours among {len(spot_coords)} spots...")
+        spot_graph = _block_graph(spot_coords, spot_samples, _graph, verbose)
+        distances = _lift_spot_graph(spot_graph, spot_codes)
+        adata.uns["intra_spot_edges"] = bool(intra_spot_edges)
+        if intra_spot_edges:
+            if verbose:
+                print("Adding intra-spot connections...")
+            distances = _set_intra_spot_distances(
+                distances, adata.obs["barcodes"], adata.uns["spot_diameter"]
+            )
+        adata.obsp["distances"] = distances.tocsr()
+        return
 
     if sample_key is not None:
         rows_parts, cols_parts, data_parts = [], [], []
@@ -447,6 +495,7 @@ def compute_neighbors_from_distances(
     distances_obsp_key: str = "distances",
     sample_key: str | None = None,
     verbose: bool | None = False,
+    intra_spot_edges: bool = True,
 ) -> None:
     """
     Builds a neighborhood graph using a precomputed distance matrix.
@@ -461,6 +510,9 @@ def compute_neighbors_from_distances(
         Key in `adata.obs` to enforce neighbors only within samples.
     verbose : bool, optional (default: False)
         Whether to print progress and status messages.
+    intra_spot_edges : bool, optional (default: True)
+        Deconvolved data only: connect the observations of the same spot, at distance
+        ``spot_diameter / 2``; ``False`` removes any stored distance between them.
     """
     if distances_obsp_key not in adata.obsp:
         raise ValueError(f"{distances_obsp_key} not found in adata.obsp")
@@ -496,15 +548,88 @@ def compute_neighbors_from_distances(
         distances = distances_raw.copy()  # explicit zeros kept
 
     if adata.uns.get("deconv_data", False) and "barcodes" in adata.obs:
-        if verbose:
-            print("Adding intra-spot connections...")
-        distances = _set_intra_spot_distances(
-            distances, adata.obs["barcodes"], adata.uns["spot_diameter"]
-        )
+        adata.uns["intra_spot_edges"] = bool(intra_spot_edges)
+        if intra_spot_edges:
+            if verbose:
+                print("Adding intra-spot connections...")
+            distances = _set_intra_spot_distances(
+                distances, adata.obs["barcodes"], adata.uns["spot_diameter"]
+            )
+        else:
+            distances = _drop_intra_spot_entries(distances, adata.obs["barcodes"])
 
     adata.obsp["distances"] = distances.tocsr()
 
     return
+
+
+def _spots_of_observations(barcodes, coords, samples=None):
+    """Spot code of every observation, and the coordinates (mean) and sample of every spot."""
+    spot_codes, spot_names = pd.factorize(np.asarray(barcodes).astype(str))
+    n_spots = len(spot_names)
+    counts = np.bincount(spot_codes, minlength=n_spots).astype(np.float64)
+    spot_coords = np.zeros((n_spots, coords.shape[1]), dtype=np.float64)
+    np.add.at(spot_coords, spot_codes, coords)
+    spot_coords /= counts[:, None]
+    spot_samples = None
+    if samples is not None:
+        samples = np.asarray(samples)
+        first = np.zeros(n_spots, dtype=np.int64)
+        first[spot_codes[::-1]] = np.arange(len(spot_codes))[::-1]
+        spot_samples = samples[first]
+        if not np.array_equal(spot_samples[spot_codes], samples):
+            raise ValueError("Every spot (obs['barcodes']) must belong to a single sample.")
+    return spot_codes, spot_coords, spot_samples
+
+
+def _block_graph(coords, samples, graph_fn, verbose=False):
+    """Neighbour graph of ``coords``, searched within each sample when ``samples`` is given."""
+    n = coords.shape[0]
+    if samples is None:
+        return csr_matrix(graph_fn(coords))
+    rows_parts, cols_parts, data_parts = [], [], []
+    for sample in tqdm(pd.unique(samples), disable=not verbose):
+        idx = np.flatnonzero(samples == sample)
+        dist = graph_fn(coords[idx], f" (sample={sample})").tocoo()
+        rows_parts.append(idx[dist.row])
+        cols_parts.append(idx[dist.col])
+        data_parts.append(dist.data)
+    out = csr_matrix(
+        (np.concatenate(data_parts), (np.concatenate(rows_parts), np.concatenate(cols_parts))),
+        shape=(n, n),
+    )
+    out.sum_duplicates()
+    return out
+
+
+def _lift_spot_graph(spot_graph, spot_codes):
+    """Observation graph in which every spot edge connects all observations of the two spots.
+
+    Distances are carried over exactly, explicit zeros (coincident spots) included: the lifted
+    entries are indexed by edge id rather than multiplied as values.
+    """
+    n_obs, n_spots = len(spot_codes), spot_graph.shape[0]
+    g = csr_matrix(spot_graph).tocoo()
+    edge_id = csr_matrix(
+        (np.arange(1, g.nnz + 1, dtype=np.int64), (g.row, g.col)), shape=(n_spots, n_spots)
+    )
+    member = csr_matrix(
+        (np.ones(n_obs, dtype=np.int64), (np.arange(n_obs), spot_codes)), shape=(n_obs, n_spots)
+    )
+    lifted = (member @ edge_id @ member.T).tocsr()
+    lifted.sort_indices()
+    return csr_matrix(
+        (g.data[lifted.data - 1].astype(np.float64), lifted.indices, lifted.indptr),
+        shape=(n_obs, n_obs),
+    )
+
+
+def _drop_intra_spot_entries(distances, barcodes):
+    """Remove every stored distance between two observations of the same spot."""
+    codes = pd.factorize(np.asarray(barcodes).astype(str))[0]
+    coo = csr_matrix(distances).tocoo()
+    keep = codes[coo.row] != codes[coo.col]
+    return csr_matrix((coo.data[keep], (coo.row[keep], coo.col[keep])), shape=distances.shape)
 
 
 def _set_intra_spot_distances(distances, barcodes, spot_diameter):

@@ -83,7 +83,11 @@ class HarremanAnalysis:
         - DestVI: calls ``model.get_proportions()`` and attaches each cell-type
           proportion-weighted count matrix as ``adata.layers[cell_type]``. These layers are
           for your own use: no step of this class reads them. Cell-type-aware communication
-          (``mode="cell_type"``) uses the labels in ``cell_type_key``.
+          (``mode="cell_type"``) uses the labels in ``cell_type_key``. For communication between
+          the deconvolved cell types of every spot, build the deconvolved AnnData with
+          :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` and test it
+          with :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
+          (``permutation="spot"``).
         - RESOLVI: calls ``model.get_normalized_expression()`` and attaches as
           ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``). When
           ``layer_key`` is ``None`` this layer becomes the default layer of

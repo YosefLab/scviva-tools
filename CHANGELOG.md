@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Harreman: DestVI posterior draws for cell type-aware communication.**
+  {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
+  attributed to each cell type: a multinomial split of the observed counts with the
+  probabilities whose mean {meth}`~scviva.model.DestVI.get_expression_for_ct` returns, and,
+  with `sample_latent=True` (models with `n_latent_amortization`), the spot latent drawn from
+  its posterior. `scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` builds the
+  deconvolved AnnData (one observation per cell type and spot above a proportion threshold)
+  straight from a DestVI model, with the posterior mean in `X` and integer posterior draws in
+  `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
+  tests every draw with the same permutations and combines them with Rubin's rules (or as an
+  exact permutation test of the draw-averaged score).
+- **Harreman: spot-preserving permutation null.**
+  `compute_ct_cell_communication(permutation="spot")`: for deconvolved data, whole spots are
+  permuted among the spots that contain the same cell types of the pair (within samples). The
+  values of one spot's cell types, which share the spot's counts and model latent, stay
+  together, so this dependence is no longer called communication; the positions of both cell
+  types are kept. The default (`"cell_type"`) is unchanged.
+- `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
+  observations of the same spot.
+
+### Changed
+
+- Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
+  connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
+  The search on the observations spent the slots on the observations of the same spot (identical
+  coordinates): on the Visium colon data each observation reached 2.7 neighbouring spots instead
+  of 5, and 351 of 7,356 none. Results on deconvolved data change.
+
 ### Changed
 
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
