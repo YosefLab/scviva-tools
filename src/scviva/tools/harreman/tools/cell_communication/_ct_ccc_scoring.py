@@ -59,7 +59,6 @@ def compute_ct_cell_communication(
     device: torch.device | str = "auto",
     verbose: bool | None = False,
     umi_counts_obs_key: str | None = None,
-    permutation: Literal["cell_type", "spot"] = "cell_type",
 ) -> None:
     """Compute cell type-aware cell-cell communication scores.
 
@@ -129,21 +128,6 @@ def compute_ct_cell_communication(
         interactions are in the database and can track the tested genes themselves, so a
         warning is emitted when it enters the parametric test or the centering of the
         non-parametric test. The default permutation test (no centering) does not use it.
-    permutation : {'cell_type', 'spot'}, optional (default: 'cell_type')
-        Null of the non-parametric test (ignored with ``fix_gp=True``).
-
-        - ``"cell_type"``: the cells of each cell type are permuted among themselves,
-          independently for each cell type.
-        - ``"spot"``: for deconvolved data (one observation per cell type and spot, spots in
-          ``obs[adata.uns["barcode_key"]]``, see
-          :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata`). For each cell-type pair
-          (t, u), whole spots are permuted among the spots that contain the same cell types of the
-          pair (t only, u only, both; within each sample with ``sample_key``): every observation
-          moves with its spot, and the positions of both cell types are kept. Observations
-          deconvolved from the same spot are correlated by construction (they share the spot's
-          counts and model latent); this null keeps that dependence, so it is not mistaken for
-          communication. With intra-spot edges the intra-spot part of the score is the same in
-          every permutation. The parametric test keeps the ``"cell_type"`` null.
 
     Returns
     -------
@@ -179,33 +163,6 @@ def compute_ct_cell_communication(
         layer_key_p_test=layer_key_p_test,
         layer_key_np_test=layer_key_np_test,
     )
-    if permutation not in ("cell_type", "spot"):
-        raise ValueError(f"permutation must be 'cell_type' or 'spot', got {permutation!r}.")
-    if permutation == "spot":
-        if fix_gp:
-            raise ValueError("permutation='spot' cannot be combined with fix_gp=True.")
-        if adata.uns.get("fix_ct"):
-            raise ValueError(
-                "permutation='spot' is not implemented with fix_ct (gene pairs computed with "
-                "compute_gene_pairs(fix_ct=...))."
-            )
-        if check_analytic_null:
-            raise ValueError(
-                "check_analytic_null compares the permutations with the analytic null of the "
-                "'cell_type' permutation; it cannot be used with permutation='spot'."
-            )
-        if adata.uns.get("barcode_key", "barcodes") not in adata.obs:
-            raise ValueError(
-                "permutation='spot' needs the spot of every observation in "
-                "obs[adata.uns['barcode_key']] (deconvolved data, see setup_deconv_adata)."
-            )
-        if test == "parametric":
-            warnings.warn(
-                "permutation='spot' only changes the non-parametric test; test='parametric' "
-                "uses the 'cell_type' null.",
-                UserWarning,
-                stacklevel=2,
-            )
     if fix_gp and test == "parametric":
         raise ValueError(FIX_GP_PARAMETRIC_MESSAGE)
     if fix_gp and test == "both":
@@ -241,7 +198,6 @@ def compute_ct_cell_communication(
     adata.uns["center_counts_for_np_test"] = center_counts_for_np_test
     adata.uns["mean"] = mean
     adata.uns["fix_gp"] = bool(fix_gp)
-    adata.uns["ct_permutation"] = permutation
 
     run_ct_cell_communication_analysis(
         adata,
@@ -260,7 +216,6 @@ def compute_ct_cell_communication(
         check_analytic_null,
         device,
         verbose,
-        permutation=permutation,
     )
 
     if verbose:
@@ -303,7 +258,6 @@ def run_ct_cell_communication_analysis(
     check_analytic_null: bool | None,
     device: torch.device | str,
     verbose: bool | None,
-    permutation: Literal["cell_type", "spot"] = "cell_type",
 ) -> None:
     """Run the cell type-aware CCC score and significance workflow."""
     # Cell metadata/obs_names never differ between `adata` and `adata.raw`,
@@ -697,14 +651,6 @@ def run_ct_cell_communication_analysis(
 
         if fix_gp:
             labels_np = np.asarray(cell_types.values).astype(str)
-        elif permutation == "spot":
-            spot_perm = _SpotPermutation(
-                obs.loc[cells, adata.uns.get("barcode_key", "barcodes")].to_numpy(),
-                obs.loc[cells, adata.uns["sample_key"]].to_numpy() if sample_specific else None,
-                type_idx,
-                cell_type_pairs,
-                device,
-            )
         else:
             # cells of each cell type, permuted among themselves (codes in sorted order, as the
             # permutations are drawn in this order)
@@ -728,15 +674,6 @@ def run_ct_cell_communication_analysis(
                     return sides_np[:, type_idx_i[ct]]
 
                 cs_gp = block_scores(shuffled, shuffled, csr(blocks_i))
-            elif permutation == "spot":
-                local = spot_perm.draw()
-                cs_gp = torch.zeros(
-                    (len(cell_type_pairs), n_gp), dtype=stats_dtype(device), device=device
-                )
-                for k, (t, u) in enumerate(cell_type_pairs):
-                    x1 = sides_np[:, type_idx[t][local[k][0]]][side1].T
-                    x2 = sides_np[:, type_idx[u][local[k][1]]][side2].T.contiguous()
-                    cs_gp[k] = (x1 * torch.sparse.mm(blocks_csr[k], x2)).sum(0)
             else:
                 idx = torch.empty_like(cell_type_codes, dtype=torch.int64)
                 for ct_indices in cells_by_type:
@@ -814,72 +751,6 @@ def run_ct_cell_communication_analysis(
             print("Non-parametric test finished.")
 
     return
-
-
-class _SpotPermutation:
-    """Spot-preserving permutations of a deconvolved data set, one per cell-type pair.
-
-    For pair k = (t, u), every draw permutes the spots within strata (sample, contains t,
-    contains u) and returns, for the cells of t and of u (in ``type_idx`` order), the local index
-    of the cell of the same type in the spot whose values they receive. A stratum keeps the
-    presence of t and u, so the cells of a spot move together and the positions of both types
-    are unchanged.
-    """
-
-    def __init__(self, barcodes, samples, type_idx, cell_type_pairs, device):
-        spot_codes, _ = pd.factorize(np.asarray(barcodes).astype(str))
-        n_spots = int(spot_codes.max()) + 1 if len(spot_codes) else 0
-        sample_codes = (
-            np.zeros(n_spots, dtype=np.int64)
-            if samples is None
-            else self._spot_samples(spot_codes, samples, n_spots)
-        )
-        self.device = device
-        self.n_spots = n_spots
-        spot_of, local_of, has = {}, {}, {}
-        for ct, idx in type_idx.items():
-            s = spot_codes[idx.cpu().numpy()]
-            if len(np.unique(s)) != len(s):
-                raise ValueError(
-                    f"permutation='spot' needs at most one observation per cell type and spot; "
-                    f"cell type {ct!r} has several in the same spot."
-                )
-            lookup = np.full(n_spots, -1, dtype=np.int64)
-            lookup[s] = np.arange(len(s))
-            spot_of[ct] = torch.as_tensor(s, dtype=torch.long, device=device)
-            local_of[ct] = torch.as_tensor(lookup, dtype=torch.long, device=device)
-            has[ct] = lookup >= 0
-        strata = np.stack(
-            [sample_codes * 4 + has[t] * 2 + has[u] for t, u in cell_type_pairs]
-        ).astype(np.float64)
-        self.strata = torch.as_tensor(strata, dtype=torch.float64, device=device)
-        # spots sorted by stratum (ties by spot index): the receiving positions of every draw
-        self.base = torch.argsort(self.strata, dim=1, stable=True)
-        self.pairs = [(str(t), str(u)) for t, u in cell_type_pairs]
-        self.spot_of, self.local_of = spot_of, local_of
-
-    @staticmethod
-    def _spot_samples(spot_codes, samples, n_spots):
-        sample_codes, _ = pd.factorize(np.asarray(samples))
-        out = np.full(n_spots, -1, dtype=np.int64)
-        out[spot_codes] = sample_codes
-        if not np.array_equal(out[spot_codes], sample_codes):
-            raise ValueError("Every spot must belong to a single sample.")
-        return out
-
-    def draw(self):
-        """Local source indices ``[(cells of t, cells of u), ...]``, one entry per pair."""
-        keys = self.strata + torch.rand(self.strata.shape, dtype=torch.float64, device=self.device)
-        shuffled = torch.argsort(keys, dim=1)
-        source = torch.empty_like(self.base)
-        source.scatter_(1, self.base, shuffled)  # spot base[i] receives spot shuffled[i]
-        out = []
-        for k, (t, u) in enumerate(self.pairs):
-            src = source[k]
-            out.append(
-                (self.local_of[t][src[self.spot_of[t]]], self.local_of[u][src[self.spot_of[u]]])
-            )
-        return out
 
 
 def _gene_pair_sides(

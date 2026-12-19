@@ -149,10 +149,9 @@ def compute_knn_graph(
     Notes
     -----
     On deconvolved data the intra-spot edges link observations whose values were estimated from
-    the same spot, so they are correlated by construction. Cell type-aware communication scores
-    computed on such a graph should be tested with ``permutation="spot"`` (see
-    :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication`), which keeps the
-    observations of a spot together; or the edges should be left out (``intra_spot_edges=False``).
+    the same spot, so they are correlated by construction and part of a communication score
+    computed on them reflects co-location in the spot rather than coupled expression. Leave them
+    out (``intra_spot_edges=False``) to test communication between spots only.
     """
     start = time.time()
 

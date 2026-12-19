@@ -92,7 +92,8 @@ def test_draws_reproducible_with_seed(destvi):
 
 def test_proportion_thresholds():
     props = pd.DataFrame({"A": [0.1, 0.3, 0.5], "B": [0.0, 0.0, 0.6]})
-    th = proportion_thresholds(props)
+    assert proportion_thresholds(props) == {"A": 0.05, "B": 0.05}
+    th = proportion_thresholds(props, "mean_std")
     assert th["A"] == pytest.approx(props["A"].mean() + props["A"].std())
     assert proportion_thresholds(props, 0.25) == {"A": 0.25, "B": 0.25}
     assert proportion_thresholds(props, None) == {"A": 0.0, "B": 0.0}
@@ -125,11 +126,10 @@ def _prepare(deconv):
     return a
 
 
-@pytest.mark.parametrize("permutation", ["cell_type", "spot"])
-def test_posterior_analysis_end_to_end(deconv, permutation):
+def test_posterior_analysis_end_to_end(deconv):
     a = _prepare(deconv)
     harreman.tl.compute_ct_cell_communication_posterior(
-        a, cell_type_key="ct", M=M, permutation=permutation, device=torch.device("cpu")
+        a, cell_type_key="ct", M=M, device=torch.device("cpu")
     )
     res = a.uns["ct_ccc_results"]
     for level, table in (("gp", "cell_com_df_gp"), ("m", "cell_com_df_m")):
@@ -154,7 +154,7 @@ def test_posterior_analysis_end_to_end(deconv, permutation):
 
 def test_identical_draws_reduce_to_one_run(deconv):
     a = _prepare(deconv)
-    kw = {"cell_type_key": "ct", "M": M, "permutation": "spot", "device": torch.device("cpu")}
+    kw = {"cell_type_key": "ct", "M": M, "device": torch.device("cpu")}
     harreman.tl.compute_ct_cell_communication(
         a, layer_key_np_test="posterior_mean", test="non-parametric", **kw
     )

@@ -86,8 +86,7 @@ class HarremanAnalysis:
           (``mode="cell_type"``) uses the labels in ``cell_type_key``. For communication between
           the deconvolved cell types of every spot, build the deconvolved AnnData with
           :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` and test it
-          with :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
-          (``permutation="spot"``).
+          with :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`.
         - RESOLVI: calls ``model.get_normalized_expression()`` and attaches as
           ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``). When
           ``layer_key`` is ``None`` this layer becomes the default layer of

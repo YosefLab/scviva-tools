@@ -82,8 +82,8 @@ def compute_ct_cell_communication_posterior(
     sig_threshold
         Threshold of the per-draw p-values counted in ``frac_draws_sig``.
     **kwargs
-        Passed to :func:`compute_ct_cell_communication` (e.g. ``model``, ``permutation``,
-        ``M``, ``seed``, ``subset_gene_pairs``, ``device``). Not ``layer_key_p_test`` or
+        Passed to :func:`compute_ct_cell_communication` (e.g. ``model``, ``M``,
+        ``seed``, ``subset_gene_pairs``, ``device``). Not ``layer_key_p_test`` or
         ``layer_key_np_test``.
 
     Returns
