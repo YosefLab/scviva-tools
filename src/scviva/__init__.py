@@ -4,6 +4,8 @@ import sys
 from importlib import import_module
 from importlib.metadata import version as _version
 
+# Must run before anything imports pyro (torch 2.16 compatibility, see `scviva._compat`).
+from scviva import _compat
 from scviva._settings import settings
 
 # Eagerly import subpackages (as scvi-tools does) so `import scviva` alone makes

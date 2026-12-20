@@ -280,3 +280,61 @@ def test_resolvi_prepare_data_recomputes_legacy_cache():
     np.testing.assert_array_equal(adata.obsm["index_neighbor"], expected_index)
     np.testing.assert_allclose(adata.obsm["distance_neighbor"], expected_distance)
     assert adata.uns["_resolvi_prepare_data_config"]["neighbor_algorithm_version"] == 3
+
+
+# Ported from scvi-tools `tests/external/resolvi/test_resolvi.py` (main, 2026-12-14): save/load
+# and scArches coverage that otherwise lived only in the upstream regression tests, which skip
+# once scvi-tools no longer ships resolVI (1.6).
+@pytest.fixture(scope="module")
+def coords_adata():
+    adata = synthetic_iid(generate_coordinates=True, n_regions=5, n_proteins=10)
+    adata.obsm["X_spatial"] = adata.obsm["coordinates"]
+    adata.obs["cell_area"] = np.random.gamma(2.0, 1.0, size=adata.n_obs)
+    return adata
+
+
+def test_resolvi_save_load(coords_adata, tmp_path):
+    adata = coords_adata
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata)
+    model.train(max_epochs=2)
+    hist_elbo = model.history_["elbo_train"]
+    latent = model.get_latent_representation()
+    assert latent.shape == (adata.n_obs, model.module.n_latent)
+    model.differential_expression(groupby="labels")
+    model.differential_expression(groupby="labels", weights="importance")
+
+    save_path = str(tmp_path / "resolvi_model")
+    model.save(save_path, save_anndata=True, overwrite=True)
+    model2 = ResolVI.load(save_path)
+    np.testing.assert_array_equal(model2.history_["elbo_train"], hist_elbo)
+    latent2 = model2.get_latent_representation()
+    assert np.allclose(latent, latent2)
+    ResolVI.load_query_data(reference_model=save_path, adata=adata)
+
+
+def test_resolvi_scarches(coords_adata):
+    adata = coords_adata.copy()
+    adata.obs["hemisphere"] = ["right" if x > 0 else "left" for x in adata.obsm["X_spatial"][:, 0]]
+    ref_adata = adata[adata.obs["hemisphere"] == "left"].copy()
+    query_adata = adata[adata.obs["hemisphere"] == "right"].copy()
+
+    ResolVI.setup_anndata(ref_adata, labels_key="labels")
+    model = ResolVI(ref_adata, semisupervised=True)
+    model.train(max_epochs=2)
+
+    ref_adata.obsm["resolvi_celltypes"] = model.predict(ref_adata, num_samples=3, soft=True)
+    ref_adata.obs["resolvi_predicted"] = ref_adata.obsm["resolvi_celltypes"].idxmax(axis=1)
+    ref_adata.obsm["X_resolVI"] = model.get_latent_representation(ref_adata)
+
+    query_adata.obs["predicted_celltype"] = "unknown"
+    query_adata.obs_names = [f"query_{i}" for i in query_adata.obs_names]
+
+    ResolVI.prepare_query_anndata(query_adata, reference_model=model)
+    query_resolvi = ResolVI.load_query_data(query_adata, reference_model=model)
+    query_resolvi.train(max_epochs=1)
+
+    predicted = query_resolvi.predict(query_adata, num_samples=3, soft=False)
+    assert len(predicted) == query_adata.n_obs
+    latent = query_resolvi.get_latent_representation(query_adata)
+    assert latent.shape[0] == query_adata.n_obs

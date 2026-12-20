@@ -29,6 +29,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph encoder never read it), which was quadratic in the number of features (1.9 GB at 22k).
   `get_latent_representation` and `predict_celltype` no longer run the graph encoder per
   minibatch, and deterministic `get_imputed_values` runs it once.
+- The upstream regression tests (`tests/regression/test_*_upstream.py`) skip when scvi-tools no
+  longer ships the model they compare against (the spatial models leave scvi-tools in 1.6)
+  instead of failing with an `ImportError`.
+- CI and the Read the Docs build install `torch<2.16` (`.github/constraints-ci.txt`, through
+  `UV_CONSTRAINT`/`PIP_CONSTRAINT`), so they test a torch that pyro supports. The package itself
+  does not pin torch. To be dropped, with the shim below, once a pyro release supports torch 2.16.
+
+### Fixed
+
+- **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
+  'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
+  import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor
+  scvi-tools uses pyro's JIT). This changes `torch.jit.script` for the whole process: calling it
+  returns the function uncompiled instead of raising.
+- **DiagVI: `predict_celltype` no longer predicts the unlabeled category** (`"unknown"`), which
+  is a sentinel, not a cell type. Its probability is 0 and the others are renormalized (port of
+  scverse/scvi-tools#3981).
+- **resolVI on Apple Silicon (MPS):** `median_distance`, `sparsity_diffusion`, the prior amounts
+  and `downsample_counts_mean`/`downsample_counts_std` are cast to Python floats. Computed from
+  the data with numpy, they were float64 and upcast the float32 tensors, which the MPS backend
+  cannot hold (port of scverse/scvi-tools#3981).
 
 ### Fixed
 
