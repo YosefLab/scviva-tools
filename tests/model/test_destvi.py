@@ -212,3 +212,49 @@ def test_destvi_save_load(destvi_data, tmp_path):
     st_model.save(save_path, save_anndata=True, overwrite=True)
     loaded = DestVI.load(save_path)
     np.testing.assert_array_equal(props_before.values, loaded.get_proportions().values)
+
+
+@pytest.mark.parametrize("n_latent_amortization", [None, 4])
+def test_destvi_sample_expression_for_ct(destvi_data, n_latent_amortization):
+    sc_adata, st_adata = destvi_data
+    CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
+    sc_model = CondSCVI(sc_adata, weight_obs=False)
+    sc_model.train(max_epochs=1)
+    DestVI.setup_anndata(st_adata, layer="counts")
+    st_model = DestVI.from_rna_model(
+        st_adata, sc_model, n_latent_amortization=n_latent_amortization
+    )
+    st_model.train(max_epochs=1)
+    x = st_adata.layers["counts"]
+    x = x.toarray() if hasattr(x, "toarray") else np.asarray(x)
+    all_types = list(st_model.cell_type_mapping_extended)
+
+    draws = st_model.sample_expression_for_ct(n_samples=3, labels=all_types, seed=0)
+    assert draws.shape == (3, st_adata.n_obs, len(all_types), st_adata.n_vars)
+    assert np.array_equal(draws, np.round(draws))
+    np.testing.assert_allclose(draws.sum(2), np.broadcast_to(x, draws.sum(2).shape))
+    np.testing.assert_array_equal(
+        draws, st_model.sample_expression_for_ct(n_samples=3, labels=all_types, seed=0)
+    )
+
+    # mean attribution (latent at its mean) = get_expression_for_ct without latent sampling
+    mean = st_model.sample_expression_for_ct(sample_latent=False, sample_counts=False)[0]
+    assert mean.shape == (st_adata.n_obs, len(st_model.cell_type_mapping), st_adata.n_vars)
+    many = st_model.sample_expression_for_ct(n_samples=100, sample_latent=False, seed=1).mean(0)
+    assert np.abs(many - mean).sum() / mean.sum() < 0.1
+    if n_latent_amortization is None:
+        expected = st_model.get_expression_for_ct(st_model.cell_type_mapping[0]).to_numpy()
+        np.testing.assert_allclose(mean[:, 0], expected, rtol=1e-4, atol=1e-5)
+
+    genes = list(st_adata.var_names[:5])
+    sub, props = st_model.sample_expression_for_ct(
+        n_samples=2, genes=genes, return_proportions=True, seed=2
+    )
+    assert sub.shape[-1] == 5
+    assert props.shape == (2, st_adata.n_obs, 4)
+    assert np.allclose(props[0], props[1]) == (n_latent_amortization is None)
+
+    with pytest.raises(ValueError, match="Unknown cell types"):
+        st_model.sample_expression_for_ct(labels=["nope"])
+    with pytest.raises(ValueError, match="Genes not in the model"):
+        st_model.sample_expression_for_ct(genes=["nope"])

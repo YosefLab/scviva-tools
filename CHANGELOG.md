@@ -7,8 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Harreman: DestVI posterior draws for cell type-aware communication.**
+  {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
+  attributed to each cell type: a multinomial split of the observed counts with the
+  probabilities whose mean {meth}`~scviva.model.DestVI.get_expression_for_ct` returns, and,
+  with `sample_latent=True` (models with `n_latent_amortization`), the spot latent drawn from
+  its posterior. `scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` builds the
+  deconvolved AnnData (one observation per cell type and spot above a proportion threshold,
+  0.05 by default) straight from a DestVI model, with the posterior mean in `X` and integer
+  posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
+  tests every draw with the same permutations and combines them with Rubin's rules (or as an
+  exact permutation test of the draw-averaged score).
+- `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
+  observations of the same spot.
+
 ### Changed
 
+- Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
+  connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
+  The search on the observations spent the slots on the observations of the same spot (identical
+  coordinates): on the Visium colon data each observation reached 2.7 neighbouring spots instead
+  of 5, and 351 of 7,356 none. Results on deconvolved data change.
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
   embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
   indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are
@@ -50,9 +71,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `downsample_counts_mean`/`downsample_counts_std` are cast to Python floats. Computed from
   the data with numpy, they were float64 and upcast the float32 tensors, which the MPS backend
   cannot hold (port of scverse/scvi-tools#3981).
-
-### Fixed
-
 - The parametric test of `compute_ct_cell_communication` with the default null (`fix_ct=None`)
   assumed that the standardised values have mean 0 and variance 1 within each cell type. The
   per-cell-type models do not give that (with `model="bernoulli"` the within-type means are about
