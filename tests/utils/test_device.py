@@ -1,6 +1,9 @@
+import pytest
 import torch
 
+import scviva.utils._device as device_utils
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_compressed, to_torch_sparse
 
 
 def test_resolve_device_auto_falls_back_when_cuda_unusable(monkeypatch):
@@ -54,3 +57,46 @@ def test_stats_dtype_cpu_is_float64():
 def test_stats_dtype_accepts_device_string():
     assert stats_dtype("mps") == torch.float32
     assert stats_dtype("cpu") == torch.float64
+
+
+# Sparse tensors on devices without sparse CSR support (MPS): COO instead.
+def _sparse_case():
+    import numpy as np
+    from scipy import sparse
+
+    rng = np.random.default_rng(0)
+    return sparse.random(30, 20, density=0.2, format="csr", random_state=0), rng.random((20, 4))
+
+
+@pytest.mark.parametrize("csr_supported", [True, False])
+def test_to_torch_sparse_layout_and_product(monkeypatch, csr_supported):
+    import numpy as np
+
+    monkeypatch.setattr(device_utils, "_supports_sparse_csr", lambda device_type: csr_supported)
+    W, X = _sparse_case()
+    W_t = to_torch_sparse(W, torch.float64, torch.device("cpu"))
+    assert W_t.layout == (torch.sparse_csr if csr_supported else torch.sparse_coo)
+    np.testing.assert_allclose(torch.sparse.mm(W_t, torch.from_numpy(X)).numpy(), W @ X)
+    # csc input and transposes are converted too
+    W_T = to_torch_sparse(W.T, torch.float64, "cpu")  # device strings are accepted too
+    np.testing.assert_allclose(W_T.to_dense().numpy(), W.T.toarray())
+
+
+@pytest.mark.parametrize("csr_supported", [True, False])
+def test_to_compressed(monkeypatch, csr_supported):
+    monkeypatch.setattr(device_utils, "_supports_sparse_csr", lambda device_type: csr_supported)
+    coo = torch.tensor([[0.0, 2.0], [3.0, 0.0]]).to_sparse()
+    out = to_compressed(coo)
+    assert out.layout == (torch.sparse_csr if csr_supported else torch.sparse_coo)
+    torch.testing.assert_close(out.to_dense(), coo.to_dense())
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_to_torch_sparse_on_mps():
+    import numpy as np
+
+    W, X = _sparse_case()
+    W_t = to_torch_sparse(W, torch.float32, torch.device("mps"))
+    assert W_t.device.type == "mps"
+    out = torch.sparse.mm(W_t, torch.tensor(X, dtype=torch.float32, device="mps"))
+    np.testing.assert_allclose(out.cpu().numpy(), W @ X, rtol=1e-5, atol=1e-6)

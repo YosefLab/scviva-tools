@@ -6,6 +6,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from anndata import AnnData
 from scipy.sparse import csr_matrix
 
@@ -563,3 +564,31 @@ def test_rank_cols_averages_ties():
     assert ranked.shape == (4, 300)
     for j in range(4):
         np.testing.assert_array_equal(ranked[j], rankdata(scores[:, j], method="average"))
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_signature_scores_on_mps_match_scipy():
+    """On MPS the expression matrix is held as sparse COO (no CSR support there) rather than
+    densified; the scores must match the scipy path."""
+    from scipy import sparse
+
+    from scviva.tools.vision.preprocessing.normalization import NormData
+    from scviva.tools.vision.tools.signature import (
+        _batch_sig_eval_norm_scipy,
+        _batch_sig_eval_norm_torch,
+    )
+
+    rng = np.random.default_rng(0)
+    n_cells, n_genes = 50, 30
+    norm = NormData(
+        data=sparse.random(n_cells, n_genes, density=0.3, format="csr", random_state=0),
+        gene_offsets=rng.normal(size=n_genes),
+        gene_scale_factors=rng.uniform(0.5, 2, size=n_genes),
+        cell_offsets=rng.normal(size=n_cells),
+        cell_scale_factors=rng.uniform(0.5, 2, size=n_cells),
+    )
+    sig = rng.choice([-1.0, 0.0, 1.0], size=(n_genes, 5))
+    on_mps = _batch_sig_eval_norm_torch(norm, sig, "mps", batch_size=2)
+    np.testing.assert_allclose(
+        on_mps, _batch_sig_eval_norm_scipy(norm, sig, batch_size=2), rtol=1e-4, atol=1e-5
+    )

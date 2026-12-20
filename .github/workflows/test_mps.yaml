@@ -32,14 +32,13 @@ jobs:
 
     runs-on: macos-14
 
-    # Non-blocking: GH-hosted macOS runners' Metal/MPS GPU access is unreliable for real
-    # training workloads -- the identical commit has passed and failed with zero code
-    # change, and failures show "MPS allocated: 0 bytes ... tried to allocate 256 bytes"
-    # (a fresh process failing to make its very first, tiny allocation), not a gradual
-    # accumulation. That's the runner reporting ~0 usable GPU memory, not something a test
-    # or cleanup fix can address -- see test_cuda.yaml, which avoids this entirely by using
-    # a self-hosted runner with real dedicated hardware instead of a GH-hosted one.
-    continue-on-error: true
+    # Blocking, so MPS regressions (e.g. sparse CSR tensors, which MPS cannot hold) fail the
+    # PR. Caveat: GH-hosted macOS runners' Metal/MPS GPU access has been unreliable -- the
+    # identical commit has passed and failed with zero code change, with failures showing
+    # "MPS allocated: 0 bytes ... tried to allocate 256 bytes" (the runner reporting ~0
+    # usable GPU memory, not a test bug). If that recurs, re-run the job; test_cuda.yaml
+    # avoids it by using a self-hosted runner with dedicated hardware.
+    continue-on-error: false
 
     defaults:
       run:

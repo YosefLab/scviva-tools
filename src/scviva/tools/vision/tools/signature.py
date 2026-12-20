@@ -233,29 +233,26 @@ def _batch_sig_eval_norm_torch(
 
     CUDA:  expression matrix held as sparse CSR on the GPU;
            ``torch.sparse.mm`` drives the heavy sparse x dense multiply.
-    MPS:   sparse tensors are not supported by Metal -- X is densified and
-           moved to the MPS device; use only when n_cells x n_genes fits in
-           GPU VRAM.
+    MPS:   no sparse CSR support, so the matrix is held as sparse COO instead
+           (``torch.sparse.mm`` works on both); it is never densified.
     CPU:   falls through to the scipy path via the public dispatcher.
     """
     import torch
 
+    from scviva.utils._device import to_torch_sparse
+
     dev = torch.device(device)
-    use_cuda = dev.type == "cuda"
+    use_sparse = dev.type != "cpu"
 
     # -- expression matrix ---------------------------------------------------
     X = norm_data.data
-    if use_cuda:
-        # Sparse CSR is well-supported on CUDA
-        Xc = (X if sparse.issparse(X) else sparse.csr_matrix(X)).tocsr().astype(np.float32)
-        X_pt = torch.sparse_csr_tensor(
-            torch.from_numpy(Xc.indptr.copy().astype(np.int64)).to(dev),
-            torch.from_numpy(Xc.indices.copy().astype(np.int64)).to(dev),
-            torch.from_numpy(Xc.data.copy()).to(dev),
-            size=tuple(Xc.shape),
+    if use_sparse:
+        # Sparse CSR on CUDA, sparse COO on MPS (no CSR support there)
+        X_pt = to_torch_sparse(
+            X if sparse.issparse(X) else sparse.csr_matrix(X), torch.float32, dev
         )
     else:
-        # MPS / CPU: use a plain dense tensor
+        # CPU: use a plain dense tensor
         X_dense = (X.toarray() if sparse.issparse(X) else np.asarray(X)).astype(np.float32)
         X_pt = torch.as_tensor(X_dense, device=dev)
 
@@ -278,7 +275,7 @@ def _batch_sig_eval_norm_torch(
         S_gsf = S * gsf.unsqueeze(1)  # (n_genes, bs)
 
         # T1: (n_cells, n_genes) x (n_genes, bs) -> (n_cells, bs)
-        t1 = torch.sparse.mm(X_pt, S_gsf) if use_cuda else X_pt @ S_gsf
+        t1 = torch.sparse.mm(X_pt, S_gsf) if use_sparse else X_pt @ S_gsf
 
         # T2: per-sig constant broadcast over cells
         t2 = (S_gsf * gof.unsqueeze(1)).sum(dim=0)  # (bs,)

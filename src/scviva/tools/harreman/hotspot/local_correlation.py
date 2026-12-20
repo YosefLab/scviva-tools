@@ -11,13 +11,13 @@ from tqdm import tqdm
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_torch_sparse
 
 from .local_autocorrelation import (
     DEFAULT_CHUNK_MEMORY_GB,
     _half_sum_sq_times_degree,
     _resolve_gene_chunk_size,
     _spmm,
-    _to_torch_csr,
     standardize_block,
 )
 
@@ -137,8 +137,8 @@ def compute_local_correlation(
         dtype=dtype,
         device=device,
     )
-    weights_t = _to_torch_csr(weights.T.tocsr(), dtype, device)
-    weights = _to_torch_csr(weights, dtype, device)
+    weights_t = to_torch_sparse(weights.T, dtype, device)
+    weights = to_torch_sparse(weights, dtype, device)
 
     if gene_chunk_size is None:
         WXt = _spmm(weights, counts.T)  # (cells x genes)
