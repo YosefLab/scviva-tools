@@ -12,9 +12,17 @@ import numpy as np
 import pytest
 import torch
 from scvi.data import synthetic_iid
-from scvi.external.diagvi import DIAGVI as ScviDIAGVI
 
 from scviva.external.diagvi import DIAGVI as SpatialDIAGVI
+
+# The spatial models were removed from scvi-tools in 1.6, so these upstream comparisons
+# only run against older scvi-tools releases.
+try:
+    from scvi.external.diagvi import DIAGVI as ScviDIAGVI
+except ImportError:
+    pytest.skip(
+        "scvi-tools no longer ships scvi.external.diagvi (removed in 1.6)", allow_module_level=True
+    )
 
 SEED = 42
 N_EPOCHS = 1

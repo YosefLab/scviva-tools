@@ -11,10 +11,18 @@ import pytest
 import scvi as scvi_pkg
 import torch
 from scvi.data import synthetic_iid
-from scvi.model import CondSCVI
-from scvi.model import DestVI as ScviDestVI
 
 from scviva.model import DestVI as SpatialDestVI
+
+# The spatial models were removed from scvi-tools in 1.6, so these upstream comparisons
+# only run against older scvi-tools releases.
+try:
+    from scvi.model import CondSCVI
+    from scvi.model import DestVI as ScviDestVI
+except ImportError:
+    pytest.skip(
+        "scvi-tools no longer ships scvi.model.DestVI (removed in 1.6)", allow_module_level=True
+    )
 
 SEED = 42
 N_EPOCHS = 1

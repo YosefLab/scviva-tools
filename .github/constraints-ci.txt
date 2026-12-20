@@ -1,0 +1,5 @@
+# CI-only constraints (not package requirements), applied through UV_CONSTRAINT / PIP_CONSTRAINT.
+# torch 2.16 removed `torch.jit.script`, which every released pyro still uses; `scviva._compat`
+# restores it for users, but CI tests a torch that pyro supports. Drop this pin (and the shim)
+# once a pyro release supports torch 2.16.
+torch<2.16

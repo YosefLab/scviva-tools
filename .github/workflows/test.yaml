@@ -16,6 +16,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  UV_CONSTRAINT: .github/constraints-ci.txt # CI-only torch<2.16 pin until pyro supports torch 2.16
+
 jobs:
   # Get the test environments from hatch as defined in pyproject.toml.
   # This ensures that pyproject.toml is the single point of truth for test definitions and the same tests are

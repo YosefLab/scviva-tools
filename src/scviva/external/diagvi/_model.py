@@ -1302,6 +1302,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             REGISTRY_KEYS.LABELS_KEY
         )
         label_categories = label_registry.get("categorical_mapping", None)
+        unlabeled_category = label_registry.get("unlabeled_category", None)
 
         # Get latent representations for target modality
         self.module.eval()
@@ -1328,9 +1329,20 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         # only if built with `logits=True`; otherwise it already ends in a softmax and
         # its output are the class probabilities.
         all_logits = torch.cat(all_logits, dim=0)
+        # The unlabeled category is a sentinel, not a cell type: never predict it.
+        unlabeled_mask = None
+        if unlabeled_category is not None:
+            unlabeled_mask = torch.as_tensor(
+                label_categories == unlabeled_category, device=all_logits.device
+            ).unsqueeze(0)
         if classifier.logits:
+            if unlabeled_mask is not None:
+                all_logits = all_logits.masked_fill(unlabeled_mask, -torch.inf)
             probabilities = torch.nn.functional.softmax(all_logits, dim=-1).numpy()
         else:
+            if unlabeled_mask is not None:
+                all_logits = all_logits.masked_fill(unlabeled_mask, 0.0)
+                all_logits = all_logits / all_logits.sum(dim=-1, keepdim=True).clamp_min(1e-12)
             probabilities = all_logits.numpy()
         predicted_indices = torch.argmax(all_logits, dim=1).numpy()
         confidence = probabilities.max(axis=1)
