@@ -10,5 +10,6 @@ build:
       - asdf global uv latest
     build:
       html:
-        - uvx hatch run docs:build
+        # CI-only pins, see .github/ci-constraints.txt
+        - UV_CONSTRAINT=$PWD/.github/ci-constraints.txt uvx hatch run docs:build
         - mv docs/_build $READTHEDOCS_OUTPUT

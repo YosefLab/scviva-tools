@@ -13,6 +13,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  UV_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt # CI-only pins, see the file
+
 permissions:
   contents: read
 

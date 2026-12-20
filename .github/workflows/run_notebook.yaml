@@ -16,6 +16,9 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt # CI-only pins, see the file
+
 jobs:
   notebook:
     runs-on: [self-hosted, Linux, X64, CUDA]

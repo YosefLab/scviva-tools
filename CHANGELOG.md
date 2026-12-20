@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `torch` is pinned below 2.16: torch 2.16.0 removed `torch.jit.script`, which `pyro-ppl`
-  (up to 1.9.2) calls on import, so `import scviva` failed. To be lifted once pyro supports it.
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
   embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
   indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are

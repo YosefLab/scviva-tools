@@ -1,0 +1,7 @@
+# Constraints for CI installs only (package metadata is unchanged): uv reads this file through
+# UV_CONSTRAINT and pip through PIP_CONSTRAINT, both set in the workflows and .readthedocs.yaml.
+#
+# torch 2.16 removed torch.jit.script and torch.jit.trace; pyro-ppl (<= 1.9.2, used by scvi-tools)
+# calls torch.jit.script on import. Pyro pins its own CI the same way (pyro-ppl/pyro#3532) until it
+# drops these calls; remove this line once a pyro release supports torch 2.16.
+torch<2.16
