@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import warnings
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -14,6 +15,17 @@ if TYPE_CHECKING:
 
 from anndata import read_h5ad
 from scvi.data._download import _download
+
+from scviva._settings import settings
+
+
+def _warn_no_saved_adata() -> None:
+    warnings.warn(
+        "Save path contains no saved anndata and no adata was passed. "
+        "Model will be loaded without anndata.",
+        UserWarning,
+        stacklevel=settings.warnings_stacklevel,
+    )
 
 
 def _load_legacy_saved_gimvi_files(
@@ -41,10 +53,14 @@ def _load_legacy_saved_gimvi_files(
         seq_data_path = os.path.join(dir_path, f"{file_name_prefix}adata_seq.h5ad")
         if os.path.exists(seq_data_path):
             adata_seq = read_h5ad(seq_data_path)
+        else:
+            _warn_no_saved_adata()
     if load_spatial_adata:
         spatial_data_path = os.path.join(dir_path, f"{file_name_prefix}adata_spatial.h5ad")
         if os.path.exists(spatial_data_path):
             adata_spatial = read_h5ad(spatial_data_path)
+        else:
+            _warn_no_saved_adata()
 
     return (
         model_state_dict,
@@ -89,10 +105,14 @@ def _load_saved_gimvi_files(
         seq_data_path = os.path.join(dir_path, f"{file_name_prefix}adata_seq.h5ad")
         if os.path.exists(seq_data_path):
             adata_seq = read_h5ad(seq_data_path)
+        else:
+            _warn_no_saved_adata()
     if load_spatial_adata:
         spatial_data_path = os.path.join(dir_path, f"{file_name_prefix}adata_spatial.h5ad")
         if os.path.exists(spatial_data_path):
             adata_spatial = read_h5ad(spatial_data_path)
+        else:
+            _warn_no_saved_adata()
 
     return (
         attr_dict,
