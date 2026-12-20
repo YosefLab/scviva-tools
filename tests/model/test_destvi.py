@@ -158,3 +158,103 @@ def test_destvi_from_rna_model_gene_mismatch(destvi_data):
     DestVI.setup_anndata(st_reordered, layer="counts")
     with pytest.raises(ValueError, match="different order"):
         DestVI.from_rna_model(st_reordered, sc_model)
+
+
+# Ported from scvi-tools `tests/model/test_destvi.py` (main, 2026-12-14): amortization schemes,
+# gamma and per-cell-type scale, plus a save/load round trip that otherwise lived only in the
+# upstream regression tests, which skip once scvi-tools no longer ships DestVI (1.6).
+def test_destvi_amortization_schemes():
+    n_latent = 2
+    n_labels = 5
+    dataset = synthetic_iid(n_labels=n_labels)
+    dataset.obs["overclustering_vamp"] = list(range(dataset.n_obs))
+    CondSCVI.setup_anndata(dataset, labels_key="labels", batch_key="batch")
+    sc_model = CondSCVI(dataset, n_latent=n_latent, n_layers=2, prior="mog", num_classes_mog=10)
+    sc_model.train(1, train_size=1)
+
+    DestVI.setup_anndata(dataset, layer=None)
+    # Clustering outside of get_vamp_prior
+    _ = DestVI.from_rna_model(dataset, sc_model, vamp_prior_p=dataset.n_obs)
+    del dataset.obs["overclustering_vamp"]
+
+    for amor_scheme in ["both", "latent"]:
+        DestVI.setup_anndata(dataset, layer=None)
+        spatial_model = DestVI.from_rna_model(dataset, sc_model, amortization=amor_scheme)
+        spatial_model.view_anndata_setup()
+        spatial_model.train(max_epochs=1)
+        assert not np.isnan(spatial_model.history["elbo_train"].values[0][0])
+
+        assert spatial_model.get_proportions().shape == (dataset.n_obs, n_labels)
+        assert spatial_model.get_gamma(return_numpy=True).shape == (
+            dataset.n_obs,
+            n_latent,
+            n_labels,
+        )
+        assert spatial_model.get_scale_for_ct("label_0", np.arange(50)).shape == (
+            50,
+            dataset.n_vars,
+        )
+        with pytest.raises(NotImplementedError):
+            spatial_model.get_normalized_expression()
+
+
+def test_destvi_save_load(destvi_data, tmp_path):
+    sc_adata, st_adata = destvi_data
+    CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
+    sc_model = CondSCVI(sc_adata, weight_obs=False)
+    sc_model.train(max_epochs=1)
+    DestVI.setup_anndata(st_adata, layer="counts")
+    st_model = DestVI.from_rna_model(st_adata, sc_model)
+    st_model.train(max_epochs=1)
+    props_before = st_model.get_proportions()
+
+    save_path = str(tmp_path / "destvi_model")
+    st_model.save(save_path, save_anndata=True, overwrite=True)
+    loaded = DestVI.load(save_path)
+    np.testing.assert_array_equal(props_before.values, loaded.get_proportions().values)
+
+
+@pytest.mark.parametrize("n_latent_amortization", [None, 4])
+def test_destvi_sample_expression_for_ct(destvi_data, n_latent_amortization):
+    sc_adata, st_adata = destvi_data
+    CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
+    sc_model = CondSCVI(sc_adata, weight_obs=False)
+    sc_model.train(max_epochs=1)
+    DestVI.setup_anndata(st_adata, layer="counts")
+    st_model = DestVI.from_rna_model(
+        st_adata, sc_model, n_latent_amortization=n_latent_amortization
+    )
+    st_model.train(max_epochs=1)
+    x = st_adata.layers["counts"]
+    x = x.toarray() if hasattr(x, "toarray") else np.asarray(x)
+    all_types = list(st_model.cell_type_mapping_extended)
+
+    draws = st_model.sample_expression_for_ct(n_samples=3, labels=all_types, seed=0)
+    assert draws.shape == (3, st_adata.n_obs, len(all_types), st_adata.n_vars)
+    assert np.array_equal(draws, np.round(draws))
+    np.testing.assert_allclose(draws.sum(2), np.broadcast_to(x, draws.sum(2).shape))
+    np.testing.assert_array_equal(
+        draws, st_model.sample_expression_for_ct(n_samples=3, labels=all_types, seed=0)
+    )
+
+    # mean attribution (latent at its mean) = get_expression_for_ct without latent sampling
+    mean = st_model.sample_expression_for_ct(sample_latent=False, sample_counts=False)[0]
+    assert mean.shape == (st_adata.n_obs, len(st_model.cell_type_mapping), st_adata.n_vars)
+    many = st_model.sample_expression_for_ct(n_samples=100, sample_latent=False, seed=1).mean(0)
+    assert np.abs(many - mean).sum() / mean.sum() < 0.1
+    if n_latent_amortization is None:
+        expected = st_model.get_expression_for_ct(st_model.cell_type_mapping[0]).to_numpy()
+        np.testing.assert_allclose(mean[:, 0], expected, rtol=1e-4, atol=1e-5)
+
+    genes = list(st_adata.var_names[:5])
+    sub, props = st_model.sample_expression_for_ct(
+        n_samples=2, genes=genes, return_proportions=True, seed=2
+    )
+    assert sub.shape[-1] == 5
+    assert props.shape == (2, st_adata.n_obs, 4)
+    assert np.allclose(props[0], props[1]) == (n_latent_amortization is None)
+
+    with pytest.raises(ValueError, match="Unknown cell types"):
+        st_model.sample_expression_for_ct(labels=["nope"])
+    with pytest.raises(ValueError, match="Genes not in the model"):
+        st_model.sample_expression_for_ct(genes=["nope"])

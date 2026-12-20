@@ -34,6 +34,8 @@ jobs:
           cache-dependency-path: "**/pyproject.toml"
 
       - name: Install Python kernel
+        env:
+          PIP_CONSTRAINT: .github/constraints-ci.txt # CI-only torch<2.16 pin until pyro supports torch 2.16
         run: |
           python -m pip install --upgrade pip wheel
           python -m ipykernel install --user

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+# isort: off
+# Must run before scvi-tools imports pyro (torch 2.16 compatibility, see `scviva._compat`).
+import scviva._compat  # noqa: F401
+# isort: on
+
 import numpy as np
 import pytest
 from anndata import AnnData

@@ -1832,6 +1832,8 @@ def test_predict_celltype_cross_modal_default(trained_semi_supervised_model):
     assert results["probabilities"].shape[0] == N_OBS_SPATIAL
     # N_LABELS + 1 because LabelsWithUnlabeledObsField adds "unknown" category
     assert results["probabilities"].shape[1] == N_LABELS + 1
+    # The unlabeled category is a sentinel, not a cell type prediction target.
+    assert np.all(results["probabilities"][:, -1] == 0)
     assert len(results["confidence"]) == N_OBS_SPATIAL
 
 
@@ -2087,7 +2089,10 @@ def test_classification_loss_invalid_arguments(kwargs, match):
 )
 def test_predict_celltype_probabilities(kwargs):
     """Probabilities sum to 1 in every mode; the default (softmax) classifier's
-    probabilities are its own output, not a second softmax of it."""
+    probabilities are its own output (renormalized without the unlabeled category), not a
+    second softmax of it. The unlabeled category is never predicted."""
+    from scvi import REGISTRY_KEYS
+
     torch.manual_seed(0)
     adata_diss, adata_spatial = _make_labeled_pair()
     model = DIAGVI({"diss": adata_diss, "spatial": adata_spatial}, **kwargs)
@@ -2103,8 +2108,18 @@ def test_predict_celltype_probabilities(kwargs):
     model.module.eval()
     with torch.no_grad():
         out = model.module.classifier_0(_qz_loc(model, adata_diss)).cpu()
-    expected = out if not model.module.classifier_logits else torch.softmax(out, dim=-1)
+    registry = model.adata_managers["diss"].get_state_registry(REGISTRY_KEYS.LABELS_KEY)
+    is_unlabeled = torch.as_tensor(
+        registry.categorical_mapping == registry.unlabeled_category
+    ).unsqueeze(0)
+    assert is_unlabeled.any()
+    if model.module.classifier_logits:
+        expected = torch.softmax(out.masked_fill(is_unlabeled, -torch.inf), dim=-1)
+    else:
+        expected = out.masked_fill(is_unlabeled, 0.0)
+        expected = expected / expected.sum(dim=-1, keepdim=True)
     np.testing.assert_allclose(probs, expected.numpy(), rtol=1e-5, atol=1e-6)
+    assert np.all(probs[:, is_unlabeled.squeeze(0).numpy()] == 0)
 
 
 def _qz_loc(model, adata, mode="diss"):

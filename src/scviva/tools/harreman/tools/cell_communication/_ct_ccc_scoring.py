@@ -105,11 +105,11 @@ def compute_ct_cell_communication(
         Specifies which statistical test(s) to run. For sparse genes or small regions (few
         neighbouring cells between two cell types), prefer the non-parametric test: the parametric
         p-value is a normal approximation, and for sparse genes the score distribution is skewed,
-        so the parametric tail is anti-conservative. Known limitation: with
-        ``adata.uns["fix_ct"]=None`` and ``model="bernoulli"``, the parametric null assumes
-        standardised values with mean 0 and variance 1 within each cell type; for genes expressed
-        in few or no cells of a type this overstates the variance, and the parametric test is
-        conservative for those pairs.
+        so the parametric tail is anti-conservative. The parametric null uses the mean and
+        variance of the permutation null of the non-parametric test (cells permuted within
+        each cell type), computed from the within-type means and variances of the standardised
+        values, which are not 0 and 1 in general (e.g. with the ``bernoulli`` model); they are
+        exact for pairs of two different cell types and first-order within one type.
     mean : {'algebraic', 'geometric'}, optional (default: 'algebraic')
         Averaging method for multi-gene modules.
     check_analytic_null : bool, optional (default: False)
@@ -134,7 +134,8 @@ def compute_ct_cell_communication(
     None
         Results are stored in the following `adata.uns` fields:
 
-        - `ct_ccc_results["p"]`: parametric results per gene pair, metabolite, and cell type.
+        - `ct_ccc_results["p"]`: parametric results per gene pair, metabolite, and cell type
+          (scores `cs`, null means `EG`, `Z = (cs - EG) / sd`, p-values and FDRs).
         - `ct_ccc_results["np"]`: non-parametric scores, empirical p-values, and FDRs.
         - `gene_pair_dict`: dictionary mapping metabolites to relevant gene pairs.
         - `gene_pairs_ind`, `gene_pairs_ind_per_ct_pair`: index-referenced gene pair
@@ -480,29 +481,47 @@ def run_ct_cell_communication_analysis(
                 for x in (EG_gp, D_gp)
             )
         else:
-            # Null: cells permuted jointly within each cell type (both genes). The gene-pair
-            # second moment is sum_ij w_ij^2 (Wtot2); gene pairs of a metabolite covary through
-            # the within-type correlations of their a genes (sender type) and b genes (receiver
-            # type): Cov(S_p, S_q) ~ Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q). Within one
-            # cell type (t = u) the reversed edges add
-            # sum_ij w_ij w_ji * corr_t(a_p, b_q) * corr_t(b_p, a_q),
-            # which is what makes (L, R) and (R, L) in the same metabolite identical scores. For a
-            # single gene pair (p = q) this is sum_ij w_ij w_ji * corr_t(a_p, b_p)^2: it matters
-            # for homomeric (L, L) or co-expressed pairs within one type.
-            corr_a = {
-                ct: _metabolite_corr_blocks(sides_by_type[ct][side1], gene_pair_dict)
+            # Null: cells permuted jointly within each cell type (both genes); for t != u the
+            # sender and receiver cells are permuted independently. The standardised values are
+            # not mean 0 / variance 1 within a type in general (e.g. the bernoulli model), so
+            # neither is assumed. Write a = abar + atil (abar the mean over the n_t cells of t),
+            # likewise b over u, and r_i / c_j for the sender row / receiver column sums of the
+            # block's weights (W = sum w). Then
+            #   S - abar bbar W = abar sum_j c_j btil_j + bbar sum_i r_i atil_i
+            #                     + sum_ij w_ij atil_i btil_j,
+            # three uncorrelated terms when t != u, with exact permutation moments
+            #   EG  = abar bbar W
+            #   Var = abar^2 s_u(b) Gc + bbar^2 s_t(a) Gr + v_t(a) v_u(b) B,
+            # where Gc = sum_j (c_j - cbar)^2, Gr = sum_i (r_i - rbar)^2, s / v are the sample /
+            # population variances, and with al_n = n / (n - 1), Q = sum w^2, R2 = sum r^2,
+            # C2 = sum c^2:
+            #   B = al_t al_u Q - al_t R2 / (n_u - 1) - al_u C2 / (n_t - 1)
+            #       + W^2 / ((n_t - 1)(n_u - 1)),
+            # which is ~Q (the second moment used before) when abar = bbar = 0 and v = 1. The
+            # gene pairs p, q of a metabolite covary through the same three terms, with the
+            # within-type covariances in place of the variances.
+            # Within one type (t = u: one permutation for both genes) the mean has an extra
+            # O(1/n) term from cov_t(a, b), and the variance adds, to first order, the reversed
+            # edges sum_ij w_ij w_ji cov_t(a_p, b_q) cov_t(b_p, a_q) (which makes (L, R) and
+            # (R, L) in the same metabolite identical scores) and the coupling of the first two
+            # terms, 2 abar_p bbar_q cov_t(b_p, a_q) K, with
+            # K = al_t sum_i r_i c_i - W^2 / (n_t - 1).
+            mom_a = {
+                ct: _type_moments(sides_by_type[ct][side1], gene_pair_dict)
                 for ct in dict.fromkeys(c[0] for c in cell_type_pairs)
             }
-            corr_b = {
-                ct: _metabolite_corr_blocks(sides_by_type[ct][side2], gene_pair_dict)
+            mom_b = {
+                ct: _type_moments(sides_by_type[ct][side2], gene_pair_dict)
                 for ct in dict.fromkeys(c[1] for c in cell_type_pairs)
             }
-            corr_ab = {
-                ct: _metabolite_corr_blocks(
-                    sides_by_type[ct][side1], gene_pair_dict, sides_by_type[ct][side2]
-                )
-                for ct in dict.fromkeys(c[0] for c in cell_type_pairs if c[0] == c[1])
-            }
+            cross_ab = {}  # t = u: per gene pair cov_t(a_p, b_p) and blocks cov_t(a_p, b_q)
+            for ct in dict.fromkeys(c[0] for c in cell_type_pairs if c[0] == c[1]):
+                xa, xb = sides_by_type[ct][side1], sides_by_type[ct][side2]
+                xa = (xa - xa.mean(dim=1, keepdim=True)) / np.sqrt(max(xa.shape[1], 1))
+                xb = (xb - xb.mean(dim=1, keepdim=True)) / np.sqrt(max(xb.shape[1], 1))
+                cross_ab[ct] = ((xa * xb).sum(dim=1), _metabolite_blocks(xa, xb, gene_pair_dict))
+                del xa, xb
+            EG_gp = torch.zeros_like(cs_gp)
             EG2_m = torch.zeros(
                 (len(cell_type_pairs), len(gene_pair_dict)),
                 dtype=stats_dtype(device),
@@ -510,20 +529,57 @@ def run_ct_cell_communication_analysis(
             )
             for k, (t, u) in enumerate(cell_type_pairs):
                 tested = tested_by_row[tuple(cell_type_pairs[k])]
-                Wtot2 = (blocks[k].values() ** 2).sum()
-                EG2_gp[k] = Wtot2
-                EG2_m[k] = Wtot2 * _metabolite_joint_corr_sum(
-                    corr_a[t], corr_b[u], gene_pair_dict, tested, n_gp
+                Wk = blocks[k].coalesce()
+                n_t, n_u = Wk.shape
+                idx, val = Wk.indices(), Wk.values()
+                r = torch.zeros(n_t, dtype=val.dtype, device=device).index_add_(0, idx[0], val)
+                c = torch.zeros(n_u, dtype=val.dtype, device=device).index_add_(0, idx[1], val)
+                W_sum, Q = val.sum(), (val**2).sum()
+                R2, C2 = (r**2).sum(), (c**2).sum()
+                nt1, nu1 = max(n_t - 1, 1), max(n_u - 1, 1)
+                al_t, al_u = n_t / nt1, n_u / nu1
+                Gr, Gc = R2 - W_sum**2 / max(n_t, 1), C2 - W_sum**2 / max(n_u, 1)
+                B = al_t * al_u * Q - al_t * R2 / nu1 - al_u * C2 / nt1 + W_sum**2 / (nt1 * nu1)
+                ma, va, Va = mom_a[t]
+                mb, vb, Vb = mom_b[u]
+                EG_gp[k] = ma * mb * W_sum
+                EG2_gp[k] = ma**2 * (al_u * vb) * Gc + mb**2 * (al_t * va) * Gr + va * vb * B
+                outer_a = _metabolite_outer_blocks(ma, ma, gene_pair_dict)
+                outer_b = _metabolite_outer_blocks(mb, mb, gene_pair_dict)
+                EG2_m[k] = (
+                    al_u
+                    * Gc
+                    * _metabolite_joint_corr_sum(outer_a, Vb, gene_pair_dict, tested, n_gp)
+                    + al_t
+                    * Gr
+                    * _metabolite_joint_corr_sum(outer_b, Va, gene_pair_dict, tested, n_gp)
+                    + B * _metabolite_joint_corr_sum(Va, Vb, gene_pair_dict, tested, n_gp)
                 )
                 if t == u:
+                    cov_ab, Vab = cross_ab[t]
+                    diag = val[idx[0] == idx[1]].sum()
+                    EG_gp[k] += cov_ab * (diag - (W_sum - diag) / nt1)
                     reverse = _reverse_edge_weight(blocks[k])
-                    x_t = sides_by_type[t]
-                    rho = (_unit_rows(x_t[side1]) * _unit_rows(x_t[side2])).sum(dim=1)
-                    EG2_gp[k] += reverse * rho**2
+                    K = al_t * (r * c).sum() - W_sum**2 / nt1
+                    EG2_gp[k] += reverse * cov_ab**2 + 2 * K * ma * mb * cov_ab
+                    outer_ab = _metabolite_outer_blocks(ma, mb, gene_pair_dict)
                     EG2_m[k] += reverse * _metabolite_joint_corr_sum(
-                        corr_ab[t], corr_ab[t], gene_pair_dict, tested, n_gp, transpose_b=True
+                        Vab, Vab, gene_pair_dict, tested, n_gp, transpose_b=True
+                    ) + 2 * K * _metabolite_joint_corr_sum(
+                        outer_ab, Vab, gene_pair_dict, tested, n_gp, transpose_b=True
                     )
-            del corr_a, corr_b, corr_ab
+                # rounding can leave a tiny negative variance for constant values
+                EG2_gp[k].clamp_(min=0)
+                EG2_m[k].clamp_(min=0)
+            del mom_a, mom_b, cross_ab
+            EG_m = compute_metabolite_cs_ct(
+                EG_gp,
+                cell_type_key,
+                gene_pair_dict,
+                tested_by_row,
+                ct_specific_gene_pairs,
+                interacting_cell_scores=False,
+            )
         del sides_by_type
         adata.uns["ct_ccc_results"]["p"]["gp"]["cs"] = cs_gp.detach().cpu().numpy().copy()
 
@@ -539,8 +595,8 @@ def run_ct_cell_communication_analysis(
 
         # with fix_ct, the centred numerators computed above (score - mean, without cancellation)
         Z_gp, Z_m = compute_ct_p_results(
-            D_gp if fix_ct else cs_gp,
-            D_m if fix_ct else cs_m,
+            D_gp if fix_ct else cs_gp - EG_gp,
+            D_m if fix_ct else cs_m - EG_m,
             tested_by_row,
             ct_specific_gene_pairs,
             EG2_gp,
@@ -559,6 +615,13 @@ def run_ct_cell_communication_analysis(
         FDR_m = _masked_fdr(Z_pvals_m, tested_m)
 
         # Store in AnnData
+        # null means of the scores (Z = (cs - EG) / sqrt(EG2))
+        adata.uns["ct_ccc_results"]["p"]["gp"]["EG"] = (
+            np.zeros(cs_gp.shape) if EG_gp is None else EG_gp.detach().cpu().numpy()
+        )
+        adata.uns["ct_ccc_results"]["p"]["m"]["EG"] = (
+            np.zeros(cs_m.shape) if EG_m is None else EG_m.detach().cpu().numpy()
+        )
         adata.uns["ct_ccc_results"]["p"]["gp"]["Z"] = Z_gp_np
         adata.uns["ct_ccc_results"]["p"]["gp"]["Z_pval"] = Z_pvals_gp
         adata.uns["ct_ccc_results"]["p"]["gp"]["Z_FDR"] = FDR_gp
@@ -1382,33 +1445,45 @@ def _reverse_edge_weight(W: torch.Tensor) -> torch.Tensor:
     return torch.sparse.sum(W * W.t().coalesce())
 
 
-def _unit_rows(v: torch.Tensor) -> torch.Tensor:
-    """Rows scaled to unit norm (all-zero rows stay 0)."""
-    norms = torch.sqrt((v**2).sum(dim=1, keepdim=True))
-    return torch.where(norms > 0, v / torch.where(norms > 0, norms, 1.0), torch.zeros_like(v))
-
-
-def _metabolite_corr_blocks(
-    x: torch.Tensor, gene_pair_dict: dict, x2: torch.Tensor | None = None
+def _metabolite_blocks(
+    xs: torch.Tensor, x2s: torch.Tensor, gene_pair_dict: dict
 ) -> list[torch.Tensor]:
-    """Per metabolite, the correlation matrix (over the given cells) of its gene pairs' values.
-
-    ``x`` is (gene pairs x cells) for the cells of one type; rows are scaled to unit norm, so each
-    block is (x_p . x_q) / (|x_p| |x_q|), with 1 on the diagonal (0 for an all-zero row). With
-    ``x2`` (same shape), the cross-correlation blocks (x_p . x2_q) / (|x_p| |x2_q|).
-    """
-    # one gather of the gene pairs into metabolite order, then a contiguous slice per metabolite
+    """Per metabolite, the blocks xs_p . x2s_q over its gene pairs (rows: gene pairs x cells)."""
     order = [i for idxs in gene_pair_dict.values() for i in idxs]
     if not order:
         return []
-    order_t = torch.as_tensor(order, dtype=torch.long, device=x.device)
-    xs = _unit_rows(x[order_t])
-    x2s = xs if x2 is None else _unit_rows(x2[order_t])
+    order_t = torch.as_tensor(order, dtype=torch.long, device=xs.device)
+    xs, x2s = xs[order_t], x2s[order_t]
     blocks, start = [], 0
     for idxs in gene_pair_dict.values():
         end = start + len(idxs)
         blocks.append(xs[start:end] @ x2s[start:end].T)
         start = end
+    return blocks
+
+
+def _type_moments(
+    x: torch.Tensor, gene_pair_dict: dict
+) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]:
+    """Within-type moments of one gene-pair side (``x``: gene pairs x the cells of one type).
+
+    Returns the means, the population variances (divisor n) and, per metabolite, the blocks of
+    population covariances between its gene pairs.
+    """
+    n = max(x.shape[1], 1)
+    mean = x.mean(dim=1) if x.shape[1] else torch.zeros(x.shape[0], dtype=x.dtype, device=x.device)
+    xc = (x - mean[:, None]) / np.sqrt(n)
+    return mean, (xc**2).sum(dim=1), _metabolite_blocks(xc, xc, gene_pair_dict)
+
+
+def _metabolite_outer_blocks(
+    v1: torch.Tensor, v2: torch.Tensor, gene_pair_dict: dict
+) -> list[torch.Tensor]:
+    """Per metabolite, the outer product v1_p * v2_q over its gene pairs."""
+    blocks = []
+    for idxs in gene_pair_dict.values():
+        i = torch.as_tensor(idxs, dtype=torch.long, device=v1.device)
+        blocks.append(v1[i][:, None] * v2[i][None, :])
     return blocks
 
 
