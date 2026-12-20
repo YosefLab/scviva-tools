@@ -147,5 +147,11 @@ html_js_files = ["js/custom.js"]
 # matplotlib, anndata, scanpy, scvi-tools and the other scverse core packages, so only the rest
 # is listed here.
 intersphinx_mapping = intersphinx() | {
+    # docs.scipy.org often times out from CI runners, and with -W that fails the build:
+    # fall back to the inventory scipy publishes on GitHub Pages. Links still go to docs.scipy.org.
+    "scipy": (
+        "https://docs.scipy.org/doc/scipy/",
+        (None, "https://scipy.github.io/devdocs/objects.inv"),
+    ),
     "torch": ("https://docs.pytorch.org/docs/stable/", None),
 }
