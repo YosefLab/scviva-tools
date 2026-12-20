@@ -51,6 +51,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the data with numpy, they were float64 and upcast the float32 tensors, which the MPS backend
   cannot hold (port of scverse/scvi-tools#3981).
 
+### Fixed
+
+- The parametric test of `compute_ct_cell_communication` with the default null (`fix_ct=None`)
+  assumed that the standardised values have mean 0 and variance 1 within each cell type. The
+  per-cell-type models do not give that (with `model="bernoulli"` the within-type means are about
+  -0.1 on Slide-seq), and the null mean of a score grows against its SD with the number of
+  graph edges: on Slide-seq lung (radius-100 graph) the z-test called 46% of the gene-pair tests
+  significant vs 10% for the permutation test. Z now uses the mean and variance of the
+  permutation null, computed from the within-type moments; the null means are stored in
+  `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
+  Recompute parametric cell-type-aware results.
+
 ## [0.1.9] - 2026-12-08
 
 ### Added
