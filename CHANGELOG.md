@@ -21,6 +21,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `spatial` extra now requires `spatialdata>=0.8`; `spatialdata` 0.7.x crashes on
   `TableModel.parse()` with `anndata>=0.13`.
+- **Harreman: DestVI posterior draws for cell type-aware communication.**
+  {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
+  attributed to each cell type: a multinomial split of the observed counts with the
+  probabilities whose mean {meth}`~scviva.model.DestVI.get_expression_for_ct` returns, and,
+  with `sample_latent=True` (models with `n_latent_amortization`), the spot latent drawn from
+  its posterior. `scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` builds the
+  deconvolved AnnData (one observation per cell type and spot above a proportion threshold,
+  0.05 by default) straight from a DestVI model, with the posterior mean in `X` and integer
+  posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
+  tests every draw with the same permutations and combines them with Rubin's rules (or as an
+  exact permutation test of the draw-averaged score).
+- `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
+  observations of the same spot.
+
+### Changed
+
+- Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
+  connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
+  The search on the observations spent the slots on the observations of the same spot (identical
+  coordinates): on the Visium colon data each observation reached 2.7 neighbouring spots instead
+  of 5, and 351 of 7,356 none. Results on deconvolved data change.
 - scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
   embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
   indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are
@@ -41,6 +62,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph encoder never read it), which was quadratic in the number of features (1.9 GB at 22k).
   `get_latent_representation` and `predict_celltype` no longer run the graph encoder per
   minibatch, and deterministic `get_imputed_values` runs it once.
+- The upstream regression tests (`tests/regression/test_*_upstream.py`) skip when scvi-tools no
+  longer ships the model they compare against (the spatial models leave scvi-tools in 1.6)
+  instead of failing with an `ImportError`.
+- CI and the Read the Docs build install `torch<2.16` (`.github/constraints-ci.txt`, through
+  `UV_CONSTRAINT`/`PIP_CONSTRAINT`), so they test a torch that pyro supports. The package itself
+  does not pin torch. To be dropped, with the shim below, once a pyro release supports torch 2.16.
+
+### Fixed
+
+- **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
+  'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
+  import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor
+  scvi-tools uses pyro's JIT). This changes `torch.jit.script` for the whole process: calling it
+  returns the function uncompiled instead of raising.
+- **DiagVI: `predict_celltype` no longer predicts the unlabeled category** (`"unknown"`), which
+  is a sentinel, not a cell type. Its probability is 0 and the others are renormalized (port of
+  scverse/scvi-tools#3981).
+- **resolVI on Apple Silicon (MPS):** `median_distance`, `sparsity_diffusion`, the prior amounts
+  and `downsample_counts_mean`/`downsample_counts_std` are cast to Python floats. Computed from
+  the data with numpy, they were float64 and upcast the float32 tensors, which the MPS backend
+  cannot hold (port of scverse/scvi-tools#3981).
+- The parametric test of `compute_ct_cell_communication` with the default null (`fix_ct=None`)
+  assumed that the standardised values have mean 0 and variance 1 within each cell type. The
+  per-cell-type models do not give that (with `model="bernoulli"` the within-type means are about
+  -0.1 on Slide-seq), and the null mean of a score grows against its SD with the number of
+  graph edges: on Slide-seq lung (radius-100 graph) the z-test called 46% of the gene-pair tests
+  significant vs 10% for the permutation test. Z now uses the mean and variance of the
+  permutation null, computed from the within-type moments; the null means are stored in
+  `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
+  Recompute parametric cell-type-aware results.
 
 ## [0.1.9] - 2026-12-08
 

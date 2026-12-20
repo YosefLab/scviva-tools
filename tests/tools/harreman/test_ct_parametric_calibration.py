@@ -127,6 +127,13 @@ def adata_joint():
     return _data(fix_ct=None)
 
 
+@pytest.fixture(scope="module")
+def adata_joint_bernoulli():
+    """fix_ct=None with the bernoulli model: the standardised values are not mean 0 / variance 1
+    within a cell type, so the null mean of a score is not 0 and its variance is not Wtot2."""
+    return _data(fix_ct=None, model="bernoulli")
+
+
 def _perm_z(adata, level):
     """Z-scores of the permutation scores under the parametric moments, nonzero scores only."""
     res = adata.uns["ct_ccc_results"]
@@ -215,3 +222,10 @@ def test_metabolite_test_is_calibrated_joint_permutation(adata_joint):
     """With fix_ct=None the metabolite variance needs Wtot2 * corr_t(a_p, a_q) * corr_u(b_p, b_q)
     between its gene pairs (here: shared gene b, co-expressed a genes)."""
     _assert_calibrated(_perm_z(adata_joint, "m"))
+
+
+@pytest.mark.parametrize("level", ["gp", "m"])
+def test_bernoulli_test_is_calibrated_joint_permutation(adata_joint_bernoulli, level):
+    """The default null with the bernoulli model (Slide-seq lung in Fig S2: the z-test called 46%
+    of the ct-aware gene-pair tests significant vs 10% for the permutation test)."""
+    _assert_calibrated(_perm_z(adata_joint_bernoulli, level))
