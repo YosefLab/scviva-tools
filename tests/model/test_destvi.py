@@ -160,6 +160,60 @@ def test_destvi_from_rna_model_gene_mismatch(destvi_data):
         DestVI.from_rna_model(st_reordered, sc_model)
 
 
+# Ported from scvi-tools `tests/model/test_destvi.py` (main, 2026-12-14): amortization schemes,
+# gamma and per-cell-type scale, plus a save/load round trip that otherwise lived only in the
+# upstream regression tests, which skip once scvi-tools no longer ships DestVI (1.6).
+def test_destvi_amortization_schemes():
+    n_latent = 2
+    n_labels = 5
+    dataset = synthetic_iid(n_labels=n_labels)
+    dataset.obs["overclustering_vamp"] = list(range(dataset.n_obs))
+    CondSCVI.setup_anndata(dataset, labels_key="labels", batch_key="batch")
+    sc_model = CondSCVI(dataset, n_latent=n_latent, n_layers=2, prior="mog", num_classes_mog=10)
+    sc_model.train(1, train_size=1)
+
+    DestVI.setup_anndata(dataset, layer=None)
+    # Clustering outside of get_vamp_prior
+    _ = DestVI.from_rna_model(dataset, sc_model, vamp_prior_p=dataset.n_obs)
+    del dataset.obs["overclustering_vamp"]
+
+    for amor_scheme in ["both", "latent"]:
+        DestVI.setup_anndata(dataset, layer=None)
+        spatial_model = DestVI.from_rna_model(dataset, sc_model, amortization=amor_scheme)
+        spatial_model.view_anndata_setup()
+        spatial_model.train(max_epochs=1)
+        assert not np.isnan(spatial_model.history["elbo_train"].values[0][0])
+
+        assert spatial_model.get_proportions().shape == (dataset.n_obs, n_labels)
+        assert spatial_model.get_gamma(return_numpy=True).shape == (
+            dataset.n_obs,
+            n_latent,
+            n_labels,
+        )
+        assert spatial_model.get_scale_for_ct("label_0", np.arange(50)).shape == (
+            50,
+            dataset.n_vars,
+        )
+        with pytest.raises(NotImplementedError):
+            spatial_model.get_normalized_expression()
+
+
+def test_destvi_save_load(destvi_data, tmp_path):
+    sc_adata, st_adata = destvi_data
+    CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
+    sc_model = CondSCVI(sc_adata, weight_obs=False)
+    sc_model.train(max_epochs=1)
+    DestVI.setup_anndata(st_adata, layer="counts")
+    st_model = DestVI.from_rna_model(st_adata, sc_model)
+    st_model.train(max_epochs=1)
+    props_before = st_model.get_proportions()
+
+    save_path = str(tmp_path / "destvi_model")
+    st_model.save(save_path, save_anndata=True, overwrite=True)
+    loaded = DestVI.load(save_path)
+    np.testing.assert_array_equal(props_before.values, loaded.get_proportions().values)
+
+
 @pytest.mark.parametrize("n_latent_amortization", [None, 4])
 def test_destvi_sample_expression_for_ct(destvi_data, n_latent_amortization):
     sc_adata, st_adata = destvi_data
