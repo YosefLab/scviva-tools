@@ -566,16 +566,24 @@ def test_rank_cols_averages_ties():
         np.testing.assert_array_equal(ranked[j], rankdata(scores[:, j], method="average"))
 
 
+@pytest.mark.parametrize("dense_fits", [True, False], ids=["dense", "sparse"])
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
-def test_signature_scores_on_mps_match_scipy():
-    """On MPS the expression matrix is held as sparse COO (no CSR support there) rather than
-    densified; the scores must match the scipy path."""
+def test_signature_scores_on_mps_match_scipy(monkeypatch, dense_fits):
+    """On MPS the expression matrix is dense while it fits in the memory budget and sparse COO
+    beyond (no CSR support there); both must match the scipy path."""
     from scipy import sparse
 
+    import scviva.utils._device as device_utils
     from scviva.tools.vision.preprocessing.normalization import NormData
-    from scviva.tools.vision.tools.signature import (
-        _batch_sig_eval_norm_scipy,
-        _batch_sig_eval_norm_torch,
+    from scviva.tools.vision.tools import signature
+
+    monkeypatch.setattr(signature, "_dense_fits_on_mps", lambda n_bytes: dense_fits)
+    sparse_calls = []
+    to_sparse = device_utils.to_torch_sparse
+    monkeypatch.setattr(
+        device_utils,
+        "to_torch_sparse",
+        lambda *args, **kwargs: sparse_calls.append(1) or to_sparse(*args, **kwargs),
     )
 
     rng = np.random.default_rng(0)
@@ -588,7 +596,26 @@ def test_signature_scores_on_mps_match_scipy():
         cell_scale_factors=rng.uniform(0.5, 2, size=n_cells),
     )
     sig = rng.choice([-1.0, 0.0, 1.0], size=(n_genes, 5))
-    on_mps = _batch_sig_eval_norm_torch(norm, sig, "mps", batch_size=2)
+    on_mps = signature._batch_sig_eval_norm_torch(norm, sig, "mps", batch_size=2)
+    assert bool(sparse_calls) is not dense_fits
     np.testing.assert_allclose(
-        on_mps, _batch_sig_eval_norm_scipy(norm, sig, batch_size=2), rtol=1e-4, atol=1e-5
+        on_mps,
+        signature._batch_sig_eval_norm_scipy(norm, sig, batch_size=2),
+        rtol=1e-4,
+        atol=1e-5,
     )
+
+
+def test_dense_fits_on_mps_budget(monkeypatch):
+    """Dense on MPS up to a quarter of the recommended memory limit; sparse when it is unknown."""
+    from scviva.tools.vision.tools import signature
+
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 1000)
+    assert signature._dense_fits_on_mps(250)
+    assert not signature._dense_fits_on_mps(251)
+
+    def unavailable():
+        raise RuntimeError("MPS not available")
+
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", unavailable)
+    assert not signature._dense_fits_on_mps(1)

@@ -66,8 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   held as sparse COO on devices without CSR support (`scviva.utils._device.to_torch_sparse`,
   which checks the device once rather than the torch version). Results match CPU to float32
   precision.
-- **VISION on MPS:** signature scores keep the expression matrix sparse (COO) instead of
-  making it dense, which could exhaust GPU memory on large data.
+- **VISION on MPS:** signature scoring holds the expression matrix dense only while it fits
+  in a quarter of the MPS memory limit (dense is ~25-35% faster there), and as sparse COO
+  beyond that, instead of always making it dense, which could exhaust memory on large data.
 - **resolVI trained on MPS:** `get_latent_representation`, `get_normalized_expression`,
   `predict` and `get_neighbor_abundance` failed with a device mismatch. They chose their device
   with scvi-tools' `"auto"`, which never selects MPS, so the minibatches went to CPU while the
