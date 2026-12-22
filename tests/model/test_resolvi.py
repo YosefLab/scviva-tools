@@ -8,9 +8,9 @@ from scvi.data import synthetic_iid
 from scviva.model._resolvi import ResolVI
 
 
-def _prepare_adata_with_neighbors(n_neighs=10):
+def _prepare_adata_with_neighbors(n_neighs=10, batch_size=200):
     """Create a synthetic AnnData with spatial coords and neighbor arrays."""
-    adata = synthetic_iid()
+    adata = synthetic_iid(batch_size=batch_size)
     n = adata.n_obs
     rng = np.random.default_rng(42)
     adata.obsm["spatial"] = rng.random((n, 2))
@@ -98,7 +98,8 @@ def test_resolvi_train_validation_unsupported():
 def test_resolvi_normalized_expression_gene_list():
     # Fresh adata (not the shared fixture): test_resolvi_compute_neighbors mutates it to
     # n_neighs=5, and compute_dataset_dependent_priors requires n_neighbors >= 6.
-    adata = _prepare_adata_with_neighbors()
+    # Few cells: the importance estimator samples cell by cell, which dominates the runtime.
+    adata = _prepare_adata_with_neighbors(batch_size=50)
     ResolVI.setup_anndata(adata, size_factor_key="cell_area")
     model = ResolVI(adata)
     model.train(

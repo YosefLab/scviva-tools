@@ -69,14 +69,21 @@ print(repr([_gene_pairs(False), _gene_pairs(True)]))
 
 def test_gene_pairs_order_does_not_depend_on_hash_seed():
     script = _SCRIPT.format(test_dir=os.path.dirname(os.path.abspath(__file__)))
-    outputs = {
-        subprocess.run(
+    # Each interpreter spends several seconds importing scviva, so they run side by side.
+    # Two seeds are enough: a set of these pairs iterates in a different order under each.
+    processes = [
+        subprocess.Popen(
             [sys.executable, "-c", script],
             env={**os.environ, "PYTHONHASHSEED": seed},
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=True,
-        ).stdout.splitlines()[-1]
-        for seed in ("0", "1", "2", "3")
-    }
+        )
+        for seed in ("0", "1")
+    ]
+    outputs = set()
+    for process in processes:
+        stdout, stderr = process.communicate()
+        assert process.returncode == 0, stderr[-2000:]
+        outputs.add(stdout.splitlines()[-1])
     assert len(outputs) == 1
