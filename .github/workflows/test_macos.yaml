@@ -30,7 +30,7 @@ jobs:
         contains(github.event_name, 'workflow_dispatch')
       )
 
-    runs-on: macos-14
+    runs-on: macos-latest
 
     defaults:
       run:
@@ -59,7 +59,7 @@ jobs:
       - name: Run tests using hatch
         env:
           MPLBACKEND: agg
-          PLATFORM: macos-14
+          PLATFORM: macos-latest
           DISPLAY: :42
           COLUMNS: 120
         run: uvx hatch run $HATCH_ENV:run-cov -v --color=yes

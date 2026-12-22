@@ -30,7 +30,7 @@ jobs:
         contains(github.event_name, 'workflow_dispatch')
       )
 
-    runs-on: macos-14
+    runs-on: macos-latest
 
     # Blocking, so MPS regressions (e.g. sparse CSR tensors, which MPS cannot hold) fail the
     # PR. Caveat: GH-hosted macOS runners' Metal/MPS GPU access has been unreliable -- the
@@ -67,7 +67,7 @@ jobs:
       - name: Run tests using hatch
         env:
           MPLBACKEND: agg
-          PLATFORM: macos-14
+          PLATFORM: macos-latest
           DISPLAY: :42
           COLUMNS: 120
           # Real Metal-backed models get exercised (rather than silently falling back to
