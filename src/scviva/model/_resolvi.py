@@ -214,7 +214,7 @@ class ResolVI(
         if accelerator == "auto" and device == "auto":
             module_device = self._module_device()
             if module_device.type == "cuda":
-                accelerator, device = "gpu", module_device.index or 0
+                accelerator, device = "gpu", [module_device.index or 0]
             else:
                 accelerator = module_device.type
         return super().sample_posterior(*args, accelerator=accelerator, device=device, **kwargs)
