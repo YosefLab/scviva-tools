@@ -11,8 +11,10 @@ from anndata import AnnData
 
 from scviva.tools.harreman._analysis import HarremanAnalysis
 
-_NUMBA_CACHE_DIR = os.path.join(tempfile.gettempdir(), "numba_cache")
-os.environ.setdefault("NUMBA_CACHE_DIR", _NUMBA_CACHE_DIR)
+# A cache directory set by the caller (e.g. one that CI restores between runs) is kept.
+_NUMBA_CACHE_DIR = os.environ.setdefault(
+    "NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), "numba_cache")
+)
 numba.config.CACHE_DIR = _NUMBA_CACHE_DIR
 
 

@@ -13,8 +13,10 @@ from scipy.sparse import csr_matrix
 from scviva.tools.harreman._analysis import HarremanAnalysis
 from scviva.tools.vision import VisionAnalysis
 
-_NUMBA_CACHE_DIR = os.path.join(tempfile.gettempdir(), "numba_cache")
-os.environ.setdefault("NUMBA_CACHE_DIR", _NUMBA_CACHE_DIR)
+# A cache directory set by the caller (e.g. one that CI restores between runs) is kept.
+_NUMBA_CACHE_DIR = os.environ.setdefault(
+    "NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), "numba_cache")
+)
 numba.config.CACHE_DIR = _NUMBA_CACHE_DIR
 
 SIG_DICT = {
