@@ -235,3 +235,39 @@ def test_destvi_per_cell_type_end_to_end(vision_destvi):
     assert (res.loc[res["kind"] == "gamma", "layer"] == "scale").all()
     summary = vision.summarize_layers(sig)
     assert (summary["n_layers"] == 4).all()
+
+
+def test_knn_weights_by_sample_block_diagonal():
+    from scviva.tools.vision.tools.per_group import _knn_weights_by_sample
+
+    rng = np.random.default_rng(1)
+    coords = rng.random((60, 2))  # two samples in the same coordinate frame
+    samples = np.repeat(["s1", "s2"], 30)
+    w = _knn_weights_by_sample(coords, samples, k=5, exact=True).tocoo()
+    assert (samples[w.row] == samples[w.col]).all()
+    np.testing.assert_allclose(np.asarray(w.tocsr().sum(1)).ravel(), 1.0)
+    assert np.all(np.diff(w.tocsr().indptr) == 5)
+
+
+def test_per_group_sample_key(grid_adata):
+    adata = grid_adata.copy()
+    sig_cols = list(adata.varm["signatures"].columns)
+    adata.obs["section"] = np.where(np.arange(adata.n_obs) % 2 == 0, "s1", "s2")
+    adata.obs.loc[adata.obs_names[(adata.obs["ct"] == "A").to_numpy()][:1], "section"] = "lone"
+    res = vision.compute_signatures_per_group(
+        adata,
+        "ct",
+        sample_key="section",
+        num_neighbors=8,
+        leakage_obsm_key="props",
+        device="cpu",
+    )
+    sig = res[res["kind"] == "signature"].set_index(["group", "variable"])
+    n_a = int((adata.obs["ct"] == "A").sum())
+    assert sig.loc[("A", "SPATIAL"), "n_obs"] == n_a - 1  # the lone observation is left out
+    assert sig.loc[("A", "SPATIAL"), "fdr"] < 0.01
+    # inputs are not modified
+    assert list(adata.varm["signatures"].columns) == sig_cols
+    assert list(adata.obsm["props"].columns) == ["A", "B", "C"]
+    with pytest.raises(KeyError):
+        vision.compute_signatures_per_group(adata, "ct", sample_key="nope", device="cpu")

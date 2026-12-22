@@ -36,10 +36,32 @@ def _rank_corr(scores: np.ndarray, other: np.ndarray) -> np.ndarray:
     return ranked(scores).T @ ranked(other)  # (n_scores, n_other)
 
 
+def _knn_weights_by_sample(coords, samples, k: int, exact: bool):
+    """VISION kNN weights built within each sample (block-diagonal); ``samples`` may be None."""
+    from scipy.sparse import coo_matrix
+
+    from scviva.tools.vision.tools.knn import compute_knn_weights
+
+    if samples is None:
+        return compute_knn_weights(coords, K=min(k, len(coords) - 1), exact=exact)
+    rows, cols, vals = [], [], []
+    for sample in pd.unique(samples):
+        idx = np.flatnonzero(samples == sample)
+        w = compute_knn_weights(coords[idx], K=min(k, len(idx) - 1), exact=exact).tocoo()
+        rows.append(idx[w.row])
+        cols.append(idx[w.col])
+        vals.append(w.data)
+    n = len(coords)
+    return coo_matrix(
+        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n)
+    ).tocsr()
+
+
 def compute_signatures_per_group(
     adata: AnnData,
     groupby: str,
     compute_neighbors_on_key: str = "spatial",
+    sample_key: str | None = None,
     norm_data_key: str | Sequence[str | None] | None = None,
     signature_varm_key: str = "signatures",
     groups: Sequence[str] | None = None,
@@ -75,6 +97,10 @@ def compute_signatures_per_group(
         Column of ``adata.obs`` with the groups.
     compute_neighbors_on_key
         Key in ``adata.obsm`` with the coordinates of the neighbour graph.
+    sample_key
+        Column of ``adata.obs`` with the sample (e.g. tissue section) of each observation: the
+        neighbours are searched within each sample, so that sections sharing a coordinate frame
+        are not connected. Observations alone in their sample within a group are left out.
     norm_data_key
         Layer with normalized, non-log values (``None``: ``adata.X``). A list of layers (e.g.
         posterior draws) runs every layer on the same graphs; summarise with
@@ -115,7 +141,6 @@ def compute_signatures_per_group(
     group), ``n_obs``, ``n_neighbors``, and with ``leakage_obsm_key`` ``leakage_r`` and
     ``leakage_with``.
     """
-    from scviva.tools.vision.tools.knn import compute_knn_weights
     from scviva.tools.vision.tools.signature import (
         _gearysc_for_dataframe,
         compute_signature_scores,
@@ -126,6 +151,8 @@ def compute_signatures_per_group(
         raise KeyError(f"'{groupby}' not found in adata.obs.")
     if compute_neighbors_on_key not in adata.obsm:
         raise KeyError(f"'{compute_neighbors_on_key}' not found in adata.obsm.")
+    if sample_key is not None and sample_key not in adata.obs:
+        raise KeyError(f"'{sample_key}' not found in adata.obs.")
     if signature_varm_key not in adata.varm:
         raise KeyError(
             f"adata.varm['{signature_varm_key}'] not found; load signatures first "
@@ -149,7 +176,9 @@ def compute_signatures_per_group(
             else list(pd.unique(labels))
         )
     sig = adata.varm[signature_varm_key]
-    if not isinstance(sig, pd.DataFrame):
+    if isinstance(sig, pd.DataFrame):
+        sig = sig.copy()
+    else:
         names = adata.uns.get("signature_names")
         sig = pd.DataFrame(
             sig.toarray() if hasattr(sig, "toarray") else np.asarray(sig),
@@ -161,8 +190,11 @@ def compute_signatures_per_group(
     leak = None
     if leakage_obsm_key is not None:
         leak = adata.obsm[leakage_obsm_key]
-        if not isinstance(leak, pd.DataFrame):
-            leak = pd.DataFrame(np.asarray(leak), index=adata.obs_names)
+        leak = (
+            leak.copy()
+            if isinstance(leak, pd.DataFrame)
+            else pd.DataFrame(np.asarray(leak), index=adata.obs_names)
+        )
         leak.columns = [str(c) for c in leak.columns]
     numeric = None
     if numeric_obsm_key is not None:
@@ -174,9 +206,15 @@ def compute_signatures_per_group(
                 columns=[f"{numeric_obsm_key}_{i}" for i in range(np.shape(numeric)[1])],
             )
 
+    samples_all = None if sample_key is None else adata.obs[sample_key].astype(str).to_numpy()
     tables = []
     for group in groups:
         mask = labels == str(group)
+        if samples_all is not None:
+            counts = pd.Series(samples_all[mask]).value_counts()
+            alone = counts.index[counts < 2]
+            if len(alone):
+                mask &= ~np.isin(samples_all, alone)
         n_obs = int(mask.sum())
         if n_obs < min_obs:
             logger.info(
@@ -186,7 +224,9 @@ def compute_signatures_per_group(
         coords = np.asarray(adata.obsm[compute_neighbors_on_key], dtype=float)[mask]
         k = num_neighbors if num_neighbors is not None else max(1, round(np.sqrt(n_obs)))
         k = min(k, n_obs - 1)
-        weights = compute_knn_weights(coords, K=k, exact=exact_knn)
+        weights = _knn_weights_by_sample(
+            coords, None if samples_all is None else samples_all[mask], k, exact_knn
+        )
 
         leak_cols = None
         if leak is not None:
