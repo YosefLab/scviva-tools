@@ -165,16 +165,14 @@ def test_resolvi_differential_expression_runs(adata):
 @pytest.mark.parametrize("weights", ["importance", "uniform"])
 def test_resolvi_differential_expression_weights(adata, weights):
     """DE with both weight types must produce same-shaped results in both implementations."""
-    if weights == "uniform":
-        scvi_model = _train_scvi(adata)
-        spatial_model = _train_scviva(adata)
-        de_scvi = scvi_model.differential_expression(groupby="labels", weights=weights)
-        de_spatial = spatial_model.differential_expression(groupby="labels", weights=weights)
-    else:
-        scvi_model = _train_scvi(adata)
-        spatial_model = _train_scviva(adata)
-        de_scvi = scvi_model.differential_expression(groupby="labels", weights=weights)
-        de_spatial = spatial_model.differential_expression(groupby="labels", weights=weights)
+    scvi_model = _train_scvi(adata)
+    spatial_model = _train_scviva(adata)
+    # One group against the rest: importance weights are sampled per cell, so testing every
+    # label takes three times as long and exercises the same code.
+    group = adata.obs["labels"].cat.categories[0]
+    de_kwargs = {"groupby": "labels", "group1": group, "weights": weights}
+    de_scvi = scvi_model.differential_expression(**de_kwargs)
+    de_spatial = spatial_model.differential_expression(**de_kwargs)
 
     assert de_scvi.shape == de_spatial.shape
 
