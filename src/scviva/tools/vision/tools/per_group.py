@@ -68,6 +68,7 @@ def compute_signatures_per_group(
     num_neighbors: int | None = None,
     min_obs: int = 20,
     leakage_obsm_key: str | None = None,
+    regress_out_obsm_key: str | None = None,
     numeric_obsm_key: str | None = None,
     sig_norm_method: str = "znorm_columns",
     exact_knn: bool = True,
@@ -119,6 +120,16 @@ def compute_signatures_per_group(
         Spearman correlation of its score with any covariate, other than the column named after
         the group itself, is reported (``leakage_r``, ``leakage_with``). A signature of a cell type
         that tracks the proportion of another cell type may reflect composition, not state.
+        With ``regress_out_obsm_key``, computed on the adjusted scores.
+    regress_out_obsm_key
+        Key in ``adata.obsm`` with per-observation covariates regressed out of every signature
+        score, real and random background alike, before Geary's C (see
+        :func:`~scviva.tools.vision.compute_signature_scores`, ``covariates``). As for
+        ``leakage_obsm_key``, the column named after the group is left out, and so are columns
+        constant within the group. With the cell-type proportions of the spot (e.g.
+        ``"proportions"`` from :func:`~scviva.tools.vision.setup_adata_from_destvi`), a signature
+        is called only for the part of its score that the composition of the spots does not
+        explain.
     numeric_obsm_key
         Key in ``adata.obsm`` with numeric values to test as well (e.g. the DestVI latent
         ``"gamma"``); their columns are tested like VISION's numeric metadata (rank Geary's C,
@@ -143,6 +154,7 @@ def compute_signatures_per_group(
     """
     from scviva.tools.vision.tools.signature import (
         _gearysc_for_dataframe,
+        _residualize,
         compute_signature_scores,
         compute_signatures_anndata,
     )
@@ -187,15 +199,22 @@ def compute_signatures_per_group(
         )
     sig.columns = [str(c) for c in sig.columns]
 
-    leak = None
-    if leakage_obsm_key is not None:
-        leak = adata.obsm[leakage_obsm_key]
-        leak = (
-            leak.copy()
-            if isinstance(leak, pd.DataFrame)
-            else pd.DataFrame(np.asarray(leak), index=adata.obs_names)
+    def covariate_frame(key):
+        if key is None:
+            return None
+        if key not in adata.obsm:
+            raise KeyError(f"'{key}' not found in adata.obsm.")
+        df = adata.obsm[key]
+        df = (
+            df.copy()
+            if isinstance(df, pd.DataFrame)
+            else pd.DataFrame(np.asarray(df), index=adata.obs_names)
         )
-        leak.columns = [str(c) for c in leak.columns]
+        df.columns = [str(c) for c in df.columns]
+        return df
+
+    leak = covariate_frame(leakage_obsm_key)
+    regress = covariate_frame(regress_out_obsm_key)
     numeric = None
     if numeric_obsm_key is not None:
         numeric = adata.obsm[numeric_obsm_key]
@@ -232,6 +251,11 @@ def compute_signatures_per_group(
         if leak is not None:
             leak_cols = [c for c in leak.columns if c != str(group)]
             leak_vals = leak.loc[mask, leak_cols].to_numpy(dtype=float)
+        covariates = None
+        if regress is not None:
+            cov = regress.loc[mask, [c for c in regress.columns if c != str(group)]]
+            cov = cov.loc[:, cov.nunique() > 1]
+            covariates = cov.to_numpy(dtype=float) if cov.shape[1] else None
 
         for layer in layers:
             sub = AnnData(
@@ -250,11 +274,13 @@ def compute_signatures_per_group(
                 signature_varm_key,
                 sig_norm_method=sig_norm_method,
                 random_state=random_state,
+                covariates=covariates,
             )
             res = res.rename_axis("variable").reset_index()
             res.insert(0, "kind", _SIGNATURE_KIND)
             if leak_cols:
                 scores = sub.obsm["vision_signatures"][res["variable"]].to_numpy(dtype=float)
+                scores = _residualize(scores, covariates)
                 r = _rank_corr(scores, leak_vals)
                 best = np.nanargmax(np.abs(np.nan_to_num(r)), axis=1)
                 res["leakage_r"] = r[np.arange(len(best)), best]

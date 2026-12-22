@@ -271,3 +271,77 @@ def test_per_group_sample_key(grid_adata):
     assert list(adata.obsm["props"].columns) == ["A", "B", "C"]
     with pytest.raises(KeyError):
         vision.compute_signatures_per_group(adata, "ct", sample_key="nope", device="cpu")
+
+
+def test_residualize_removes_covariates():
+    from scviva.tools.vision.tools.signature import _residualize
+
+    rng = np.random.default_rng(2)
+    cov = rng.random((200, 3))
+    scores = cov @ rng.normal(size=(3, 4)) + 0.1 * rng.normal(size=(200, 4)) + 5.0
+    res = _residualize(scores, cov)
+    design = np.column_stack([np.ones(200), cov])
+    np.testing.assert_allclose(design.T @ res, 0.0, atol=1e-8)
+    assert _residualize(scores, None) is scores
+    with pytest.raises(ValueError, match="covariates"):
+        _residualize(scores, cov[:10])
+
+
+@pytest.fixture(scope="module")
+def composition_adata():
+    """One group on a grid. Genes g0-g7 follow the x gradient, which is also the proportion of
+    another cell type ("other"); genes g8-g15 follow the y gradient (state, not a covariate).
+    400 genes: with few genes, VISION's per-cell z-normalization lets the state genes shift the
+    composition score, which then follows y even after the adjustment."""
+    n_genes = 400
+    rng = np.random.default_rng(3)
+    side = 22
+    gx, gy = np.meshgrid(np.arange(side), np.arange(side))
+    coords = np.c_[gx.ravel(), gy.ravel()].astype(float)
+    n = len(coords)
+    x, y = coords[:, 0] / side, coords[:, 1] / side
+    lam = rng.gamma(5.0, 1.0, size=(n, n_genes))
+    lam[:, :8] *= np.exp(3 * x)[:, None]
+    lam[:, 8:16] *= np.exp(3 * y)[:, None]
+    counts = rng.poisson(lam).astype(np.float32)
+    adata = ad.AnnData(
+        X=sp.csr_matrix(counts / counts.sum(1, keepdims=True) * 1e4),
+        obs=pd.DataFrame({"ct": pd.Categorical(["T"] * n)}, index=[f"o{i}" for i in range(n)]),
+        var=pd.DataFrame(index=[f"g{i}" for i in range(n_genes)]),
+    )
+    adata.obsm["spatial"] = coords
+    other = np.clip(x + 0.02 * rng.normal(size=n), 0, 1)
+    adata.obsm["props"] = pd.DataFrame(
+        {"T": 1 - other, "other": other, "absent": np.zeros(n)}, index=adata.obs_names
+    )
+    vision.load_signatures(
+        adata,
+        dicts=[
+            {"COMPOSITION": [f"g{i}" for i in range(8)], "STATE": [f"g{i}" for i in range(8, 16)]}
+        ],
+    )
+    return adata
+
+
+def test_per_group_regress_out_composition(composition_adata):
+    kwargs = {"num_neighbors": 8, "leakage_obsm_key": "props", "device": "cpu"}
+    plain = vision.compute_signatures_per_group(composition_adata, "ct", **kwargs)
+    adj = vision.compute_signatures_per_group(
+        composition_adata, "ct", regress_out_obsm_key="props", **kwargs
+    )
+    plain = plain.set_index("variable")
+    adj = adj.set_index("variable")
+    # without the control both gradients are called; with it only the state signal survives
+    assert plain.loc["COMPOSITION", "fdr"] < 0.01
+    assert plain.loc["STATE", "fdr"] < 0.01
+    assert adj.loc["COMPOSITION", "pvals"] > 0.01
+    assert adj.loc["COMPOSITION", "c_prime"] < 0.3 * plain.loc["COMPOSITION", "c_prime"]
+    assert adj.loc["STATE", "fdr"] < 0.01
+    assert adj.loc["STATE", "c_prime"] > 0.9 * plain.loc["STATE", "c_prime"]
+    # leakage is reported on the adjusted scores
+    assert abs(plain.loc["COMPOSITION", "leakage_r"]) > 0.8
+    assert abs(adj.loc["COMPOSITION", "leakage_r"]) < 0.3
+    with pytest.raises(KeyError):
+        vision.compute_signatures_per_group(
+            composition_adata, "ct", regress_out_obsm_key="nope", device="cpu"
+        )
