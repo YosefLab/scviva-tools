@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every signature score, real and random background alike), a leakage check against covariates
   and numeric `obsm` columns (e.g. the latent axes); `summarize_layers` summarises the results
   over posterior draws. `compute_signature_scores` gains `covariates` for the same adjustment.
+  New tutorial: `Visium_colon_DestVI_VISION` (Visium mouse colon, with leakage controls,
+  replication between sections and posterior draws).
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
