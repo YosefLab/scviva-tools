@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **VISION per cell type, from DestVI.** `scviva.tools.vision.setup_adata_from_destvi` builds
+  one observation per (spot, cell type) above a proportion threshold, with the cell type's
+  decoded expression (`layers["scale"]`), the spot counts attributed to it (`layers["attributed"]`
+  and posterior draws), its latent (`obsm["gamma"]`) and the spot's proportions, all at the
+  posterior mean of the spot latent. `scviva.tools.vision.compute_signatures_per_group` tests
+  signature autocorrelation within each group (e.g. a spatial graph among the spots that contain
+  a cell type), with an optional leakage check against other covariates (e.g. the other cell
+  types' proportions) and numeric `obsm` columns (e.g. the latent axes); `summarize_layers`
+  summarises the results over posterior draws.
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
