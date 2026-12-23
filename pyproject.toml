@@ -11,7 +11,7 @@ keywords = [ "deconvolution", "deep learning", "single-cell", "spatial transcrip
 license = { file = "LICENSE" }
 maintainers = [ { name = "Ori Kronfeld", email = "ori.kronfeld@weizmann.ac.il" } ]
 authors = [ { name = "Ori Kronfeld", email = "ori.kronfeld@weizmann.ac.il" } ]
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
@@ -20,7 +20,6 @@ classifiers = [
   "Operating System :: MacOS :: MacOS X",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Programming Language :: Python :: 3.15",
@@ -93,8 +92,8 @@ optional-dependencies.tutorials = [
   "umap-learn>=0.5",
 ]
 # ete3 (trees for the Harreman `compute_knn_graph(tree=...)`) imports the stdlib `cgi` module,
-# removed in Python 3.13: it does not import there.
-optional-dependencies.vision = [ "biopython>=1.79", "ete3; python_version<'3.13'" ]
+# removed in Python 3.13, so it is not installed: any tree with the same node interface works.
+optional-dependencies.vision = [ "biopython>=1.79" ]
 urls."Bug Tracker" = "https://github.com/YosefLab/scviva-tools/issues"
 urls.Documentation = "https://github.com/YosefLab/scviva-tools"
 urls.Source = "https://github.com/YosefLab/scviva-tools"
@@ -123,7 +122,7 @@ envs.docs.scripts.open = "python -m webbrowser -t docs/_build/html/index.html"
 envs.docs.dependency-groups = [ "doc" ]
 envs.hatch-test.installer = "uv"
 envs.hatch-test.features = [ "spatial" ]
-envs.hatch-test.matrix = [ { python = [ "3.12", "3.13", "3.14" ] } ]
+envs.hatch-test.matrix = [ { python = [ "3.13", "3.14", "3.15" ] } ]
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 envs.test-cuda.template = "hatch-test"
 envs.test-cuda.features = [ "cuda", "rapids-cuda13", "spatial" ]

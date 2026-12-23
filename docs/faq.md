@@ -4,7 +4,7 @@
 
 ### Which Python versions are supported?
 
-scviva-tools requires Python 3.12 or later.
+scviva-tools requires Python 3.13 or later (3.13 - 3.15 are supported).
 
 ### Can I install scviva-tools without GPU support?
 

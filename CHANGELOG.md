@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support for Python 3.15: the Linux and macOS test matrices run Python 3.13 - 3.15, and the docs
+  list them. Single-version CI jobs (CUDA, MPS, optional tests, notebooks), the docs build and
+  the Dockerfile move from Python 3.13 to 3.14.
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
@@ -80,6 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permutation null, computed from the within-type moments; the null means are stored in
   `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
   Recompute parametric cell-type-aware results.
+
+### Removed
+
+- Support for Python 3.12: scviva-tools requires Python >= 3.13.
+- `ete3` from the `vision` extra: it was only installed on Python < 3.13, which is no longer
+  supported. `compute_knn_graph(tree=...)` takes any tree with the same node interface.
 
 ## [0.1.9] - 2026-12-08
 

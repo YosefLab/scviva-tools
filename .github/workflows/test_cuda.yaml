@@ -20,7 +20,7 @@ permissions:
 env:
   UV_CONSTRAINT: .github/constraints-ci.txt # CI-only torch<2.16 pin until pyro supports torch 2.16
   HATCH_ENV: test-cuda
-  HATCH_PYTHON: "3.13"
+  HATCH_PYTHON: "3.14"
 
 jobs:
   test:
