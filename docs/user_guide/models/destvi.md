@@ -1,6 +1,6 @@
 # DestVI
 
-**DestVI** [^ref1] (Deconvolution of Spatial Transcriptomics profiles using Variational Inference)
+**DestVI** {cite:p}`Lopez22` (Deconvolution of Spatial Transcriptomics profiles using Variational Inference)
 posits a conditional generative model of spatial transcriptomics down to the sub-cell-type variation level which
 can be used to explore the spatial organization of a tissue and understanding gene expression variation between tissues and conditions.
 
@@ -202,6 +202,17 @@ impute the spatial pattern of the cell-type-specific gene expression with:
 >>> imputed_counts = st_model.get_scale_for_ct("Monocyte", indices=indices)[["Cxcl9", "Cxcl10", "Fcgr1"]]
 ```
 
+## New DestVI
+
+The version is scviva-tools is an upgraded version of DestVI compared to what we had in scvi-tools.
+
+Main Additions of new version:
+
+- Batch embedding for correction in condSCVI.
+- MoG (Mixture-of-Gaussians) in CondSCVI instead of VampPrior estimation.
+- Option to use a more coarse spatial layer and let the coarse one inform the fine deconvolution (Curio sometimes has very few counts and then it's hard to do deconvolution)
+- mixture of sc and spatial data in DestVI to guide deconvolution (analogue to https://pubmed.ncbi.nlm.nih.gov/38689377/)
+
 ## Quick Start
 
 ```python
@@ -222,5 +233,4 @@ st_model.train()
 proportions = st_model.get_proportions()
 ```
 
-[^ref1]: Romain Lopez, Baoguo Li, Hadas Keren-Shaul, Pierre Boyeau, Merav Kedmi, David Pilzer, Adam Jelinski, Ido Yofe, Eyal David, Allon Wagner, Can Ergen, Yoseph Addadi, Ofra Golani, Franca Ronchese, Michael I Jordan, Ido Amit, Nir Yosef (2022). _DestVI identifies continuums of cell types in spatial transcriptomics data._ [Nature Biotechnology](https://www.nature.com/articles/s41587-022-01272-8)
 [^ref2]: Jakub Tomczak, Max Welling (2018),_VAE with a VampPrior_, [Proceedings of Machine Learning Research](https://proceedings.mlr.press/v84/tomczak18a.html)

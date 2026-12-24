@@ -39,7 +39,7 @@ from scvi.utils import de_dsp, setup_anndata_dsp, unsupported_if_adata_minified
 
 from scviva._constants import SCVIVA_REGISTRY_KEYS
 from scviva.dataloaders import GraphDataSplitter
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin
+from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
 from scviva.model.utils._scviva_de import _niche_de_core
 from scviva.module._nichevae import nicheVAE
 
@@ -62,6 +62,7 @@ logger = logging.getLogger(__name__)
 
 
 class SCVIVA(
+    SpatialPredictiveMixin,
     SpatialNeighborhoodMixin,
     EmbeddingMixin,
     RNASeqMixin,
@@ -130,7 +131,7 @@ class SCVIVA(
     -----
     See further usage examples in the following tutorials:
 
-    1. :doc:`/tutorials/notebooks/spatial/scVIVA_tutorial`
+    1. :doc:`/tutorials/scVIVA_tutorial`
 
     See Also
     --------
@@ -286,23 +287,83 @@ class SCVIVA(
 
         Parameters
         ----------
+        adata
+            AnnData object with equivalent structure to initial AnnData. If ``None``, defaults to
+            the AnnData object used to initialize the model.
+        indices
+            Indices of cells in adata to use. If ``None``, all cells are used.
+        give_mean
+            Give mean of distribution or sample from it.
+        batch_size
+            Minibatch size for data loading into model. Defaults to ``scvi.settings.batch_size``.
         backend
             ``"cpu"`` (default) or ``"rapids"`` for cupy array output.
+        **kwargs
+            Keyword args for :meth:`~scvi.model.base.VAEMixin.get_latent_representation`.
         """
         latent = super().get_latent_representation(
             adata=adata, indices=indices, give_mean=give_mean, batch_size=batch_size, **kwargs
         )
-        if backend == "rapids":
-            try:
-                import cupy as cp
+        return self._maybe_rapids(latent, backend)
 
-                return cp.asarray(latent)
-            except ImportError as e:
-                raise ImportError(
-                    "backend='rapids' requires cupy. "
-                    "Install with: pip install 'scviva-tools[rapids]'"
-                ) from e
-        return latent
+    def get_neighbor_abundance(
+        self,
+        adata=None,
+        indices=None,
+        return_numpy: bool = False,
+        n_samples: int = 1,
+        return_mean: bool = True,
+        **kwargs,
+    ):
+        """Return niche composition (fraction of each cell type among neighbors).
+
+        Returns the precomputed ``niche_composition`` stored in ``adata.obsm``
+        during :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
+
+        Unlike the :class:`~scviva.model.base.SpatialPredictiveMixin` default (used by
+        ResolVI), this is the *observed* composition, not a posterior quantity. It is
+        deterministic, so multi-sample / no-mean modes are not supported.
+
+        Parameters
+        ----------
+        adata
+            AnnData object. If ``None``, uses the model's registered adata.
+        indices
+            Cell indices. If ``None``, all cells are used.
+        return_numpy
+            Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
+        n_samples
+            Must be ``1``. Present only for API compatibility with the mixin; the
+            observed composition has no posterior to sample.
+        return_mean
+            Must be ``True``. Present only for API compatibility with the mixin.
+        **kwargs
+            Present only for API compatibility with the mixin. Unused.
+
+        Returns
+        -------
+        Niche composition as a DataFrame ``(n_cells, n_cell_types)`` or ndarray.
+        """
+        if n_samples != 1 or return_mean is False:
+            raise NotImplementedError(
+                "SCVIVA.get_neighbor_abundance returns the observed niche composition "
+                "and does not support posterior sampling (`n_samples > 1` or "
+                "`return_mean=False`). Use ResolVI for model-predicted neighbor abundance."
+            )
+        adata = self._validate_anndata(adata)
+        niche_comp_key = self.adata_manager.data_registry[
+            SCVIVA_REGISTRY_KEYS.NICHE_COMPOSITION_KEY
+        ]["attr_key"]
+        arr = adata.obsm[niche_comp_key]
+        # Preserve cell-type column names when the stored composition is a DataFrame.
+        columns = arr.columns if isinstance(arr, pd.DataFrame) else None
+        values = arr.values if isinstance(arr, pd.DataFrame) else np.asarray(arr)
+        if indices is not None:
+            values = values[indices]
+        if return_numpy:
+            return values
+        obs_names = adata.obs_names if indices is None else adata.obs_names[indices]
+        return pd.DataFrame(values, index=obs_names, columns=columns)
 
     @staticmethod
     def preprocessing_anndata(
@@ -415,6 +476,25 @@ class SCVIVA(
         %(param_size_factor_key)s
         %(param_cat_cov_keys)s
         %(param_cont_cov_keys)s
+        %(param_sample_key)s
+        cell_coordinates_key
+            Key in ``adata.obsm`` for the spatial coordinates of each cell.
+        expression_embedding_key
+            Key in ``adata.obsm`` for the cell expression embedding (e.g. scVI latent means).
+        expression_embedding_niche_key
+            Key in ``adata.obsm`` for the average expression embedding per cell type in each
+            cell's niche, as computed by :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
+        niche_composition_key
+            Key in ``adata.obsm`` for the cell-type composition of each cell's niche, as computed
+            by :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
+        niche_indexes_key
+            Key in ``adata.obsm`` for the indices of each cell's nearest spatial neighbors, as
+            computed by :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
+        niche_distances_key
+            Key in ``adata.obsm`` for the distances to each cell's nearest spatial neighbors, as
+            computed by :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
+        **kwargs
+            Keyword args for :meth:`~scvi.data.AnnDataManager.register_fields`.
         """
         setup_method_args = cls._get_setup_method_args(**locals())
         anndata_fields = [
@@ -916,6 +996,16 @@ class SCVIVA(
         )
 
 
+def _encode_cell_types(labels, cell_type_to_int: dict) -> np.ndarray:
+    """Map cell type labels to their integer codes in ``cell_type_to_int``."""
+    codes = np.array(list(cell_type_to_int.values()), dtype=int)
+    positions = pd.Index(list(cell_type_to_int.keys())).get_indexer(np.asarray(labels))
+    if (positions < 0).any():
+        missing = pd.unique(np.asarray(labels)[positions < 0]).tolist()
+        raise ValueError(f"Cell types {missing} are missing from `cell_type_to_int`.")
+    return codes[positions]
+
+
 def get_niche_indexes(
     adata: AnnData,
     sample_key: str,
@@ -951,39 +1041,29 @@ def get_niche_indexes(
     """
     from sklearn.neighbors import NearestNeighbors
 
-    adata.obsm[niche_indexes_key] = np.zeros(
-        (adata.n_obs, k_nn)
-    )  # for each cell, store the indexes of its k_nn neighbors
-    adata.obsm[niche_distances_key] = np.zeros(
-        (adata.n_obs, k_nn)
-    )  # for each cell, store the distances to its k_nn neighbors
+    # for each cell, the (global) indexes of its k_nn neighbors and the distances to them
+    niche_indexes = np.zeros((adata.n_obs, k_nn), dtype=int)
+    niche_distances = np.zeros((adata.n_obs, k_nn))
 
     adata.obs["index"] = np.arange(adata.shape[0])
-    # build a dictionary giving the index of each 'donor_slice' observation:
-    donor_slice_index = {}
-    for sample in adata.obs[sample_key].unique():
-        donor_slice_index[sample] = adata.obs[adata.obs[sample_key] == sample]["index"].values
+    coordinates = adata.obsm[cell_coordinates_key]
+    samples = adata.obs[sample_key].to_numpy()
 
     for sample in adata.obs[sample_key].unique():
-        sample_coord = adata.obsm[cell_coordinates_key][adata.obs[sample_key] == sample]
+        # global index of each observation of this sample (i.e., donor slice)
+        sample_global_index = np.flatnonzero(samples == sample)
+        sample_coord = coordinates[sample_global_index]
 
-        # Create a NearestNeighbors object
+        # the nearest neighbor of each point is the point itself, hence k_nn + 1
         knn = NearestNeighbors(n_neighbors=k_nn + 1)
-
-        # Fit the kNN model to the points
         knn.fit(sample_coord)
-
-        # Find the indices of the kNN for each point
         distances, indices = knn.kneighbors(sample_coord)
 
-        # Store the indices in the adata object
-        sample_global_index = donor_slice_index[sample][indices].astype(int)
+        niche_indexes[sample_global_index] = sample_global_index[indices[:, 1:]]
+        niche_distances[sample_global_index] = distances[:, 1:]
 
-        adata.obsm[niche_indexes_key][adata.obs[sample_key] == sample] = sample_global_index[:, 1:]
-
-        adata.obsm[niche_indexes_key] = adata.obsm[niche_indexes_key].astype(int)
-
-        adata.obsm[niche_distances_key][adata.obs[sample_key] == sample] = distances[:, 1:]
+    adata.obsm[niche_indexes_key] = niche_indexes
+    adata.obsm[niche_distances_key] = niche_distances
 
     print(
         f"[bold cyan]Saved {niche_indexes_key} and {niche_distances_key} in adata.obsm[/bold cyan]"
@@ -999,39 +1079,29 @@ def get_neighborhood_composition(
     niche_composition_key: str = "niche_composition",
 ) -> None:
     """Get the composition of each neighborhood in the dataset (alpha)."""
-    n_cell_types = len(adata.obs[cell_type_column].unique())  # number of cell types
-    adata.obsm[niche_composition_key] = np.zeros(
-        (adata.n_obs, n_cell_types)
-    )  # for each cell, store the composition of its neighborhood
-    # as a convex vector of the cell type proportions
-
     indices = adata.obsm[indices_key].astype(int)
+    n_cells, k_nn = indices.shape
 
     cell_types = adata.obs[cell_type_column].unique().tolist()
-    cell_type_to_int = {cell_types[i]: i for i in range(len(cell_types))}
+    n_cell_types = len(cell_types)
+    cell_type_to_int = {cell_types[i]: i for i in range(n_cell_types)}
     adata.uns["cell_type_to_int"] = cell_type_to_int
 
-    # Transform the query vector into an integer-valued vector
-    integer_vector = np.vectorize(cell_type_to_int.get)(adata.obs[cell_type_column])
+    # Transform the cell type vector into an integer-valued vector
+    integer_vector = _encode_cell_types(adata.obs[cell_type_column], cell_type_to_int)
 
-    n_cells = adata.n_obs
-    # For each cell, get the cell types of its neighbors
-    cell_types_in_the_neighborhood = [integer_vector[indices[cell, :]] for cell in range(n_cells)]
+    # For each cell, the cell types of its neighbors: (n_cells, k_nn)
+    cell_types_in_the_neighborhood = integer_vector[indices]
 
-    # Compute the composition of each neighborhood
-    composition = np.array(
-        [
-            np.bincount(
-                cell_types_in_the_neighborhood[cell],
-                minlength=len(cell_type_to_int),
-            )
-            for cell in range(n_cells)
-        ]
+    # Count the cell types of each neighborhood in a single pass: every (cell, cell type) pair
+    # gets its own bin.
+    bins = cell_types_in_the_neighborhood + n_cell_types * np.arange(n_cells)[:, None]
+    composition = np.bincount(bins.ravel(), minlength=n_cells * n_cell_types).reshape(
+        n_cells, n_cell_types
     )
 
-    # Normalize the composition of each neighborhood
-    composition = composition / indices.shape[1]
-    composition = np.array(composition)
+    # Normalize: each neighborhood is a convex vector of the cell type proportions
+    composition = composition / k_nn
 
     neighborhood_composition_df = pd.DataFrame(
         data=composition,
@@ -1079,50 +1149,41 @@ def get_average_latent_per_celltype(
     None
 
     """
-    n_cells = adata.n_obs
-    n_cell_types = len(adata.obs[labels_key].unique())
-    n_latent_z1 = adata.obsm[latent_mean_key].shape[1]
-    niche_indexes = adata.obsm[niche_indexes_key]
+    from scipy.sparse import csr_matrix
 
+    n_cell_types = len(adata.obs[labels_key].unique())
+    niche_indexes = np.asarray(adata.obsm[niche_indexes_key]).astype(int)
+    n_cells, k_nn = niche_indexes.shape
+
+    z1_mean = np.asarray(adata.obsm[latent_mean_key], dtype=np.float64)
     if log1p:
-        z1_mean_niches = np.log1p(adata.obsm[latent_mean_key][niche_indexes])
-    else:
-        z1_mean_niches = adata.obsm[latent_mean_key][niche_indexes]
+        z1_mean = np.log1p(z1_mean)
+    n_latent_z1 = z1_mean.shape[1]
 
     cell_type_to_int = adata.uns["cell_type_to_int"]
-    integer_vector = np.vectorize(cell_type_to_int.get)(adata.obs[labels_key])
+    integer_vector = _encode_cell_types(adata.obs[labels_key], cell_type_to_int)
 
-    # For each cell, get the cell types of its neighbors (as integers)
-    cell_types_in_the_neighborhood = np.vstack(
-        [integer_vector[niche_indexes[cell, :]] for cell in range(n_cells)]
+    # For each cell, the cell types of its neighbors (as integers): (n_cells, k_nn)
+    cell_types_in_the_neighborhood = integer_vector[niche_indexes]
+
+    # One group per (cell, cell type) pair. ``membership[g, j]`` counts how often cell ``j`` is a
+    # neighbor of that cell with that cell type, so ``membership @ z1_mean`` sums the embeddings
+    # of each group without looping over cells.
+    groups = (
+        np.repeat(np.arange(n_cells), k_nn) * n_cell_types + cell_types_in_the_neighborhood.ravel()
     )
+    n_groups = n_cells * n_cell_types
+    membership = csr_matrix(
+        (np.ones(groups.shape[0]), (groups, niche_indexes.ravel())),
+        shape=(n_groups, z1_mean.shape[0]),
+    )
+    group_sizes = np.bincount(groups, minlength=n_groups)
 
-    dict_of_cell_type_indices = {}
-
-    for cell_type, cell_type_idx in cell_type_to_int.items():
-        ct_row_indices, ct_col_indices = np.where(cell_types_in_the_neighborhood == cell_type_idx)
-
-        # dict of cells:local index of the cells of cell_type in the neighborhood.
-        result_dict = {}
-        for row_idx, col_idx in zip(ct_row_indices, ct_col_indices, strict=False):
-            result_dict.setdefault(row_idx, []).append(col_idx)
-
-        dict_of_cell_type_indices[cell_type] = result_dict
-
-    latent_mean_ct_prior = np.zeros((n_cell_types, n_latent_z1))
-
-    z1_mean_niches_ct = np.stack(
-        [latent_mean_ct_prior] * n_cells, axis=0
-    )  # batch times n_cell_types times n_latent. Initialize your prior with a non-spatial average.
-
-    # outer loop over cell types
-    for cell_type, cell_type_idx in cell_type_to_int.items():
-        ct_dict = dict_of_cell_type_indices[cell_type]
-        # inner loop over every cell that has this cell type in its neighborhood.
-        for cell_idx, neighbor_idxs in ct_dict.items():
-            z1_mean_niches_ct[cell_idx, cell_type_idx, :] = np.mean(
-                z1_mean_niches[cell_idx, neighbor_idxs, :], axis=0
-            )
+    # Mean embedding per group; cell types absent from a neighborhood keep a zero embedding.
+    z1_mean_niches_ct = membership @ z1_mean
+    z1_mean_niches_ct /= np.maximum(group_sizes, 1)[:, None]
+    # batch times n_cell_types times n_latent
+    z1_mean_niches_ct = z1_mean_niches_ct.reshape(n_cells, n_cell_types, n_latent_z1)
 
     adata.obsm[latent_mean_ct_key] = z1_mean_niches_ct
 
@@ -1214,7 +1275,7 @@ def _pad_and_sort_query_anndata(
         padding_mtx = csr_matrix(np.zeros((adata.n_obs, len(genes_to_add))))
         adata_padding = AnnData(
             X=padding_mtx.copy(),
-            layers={layer: padding_mtx.copy() for layer in adata.layers},
+            layers={layer: padding_mtx.copy() for layer in adata.layers if layer is not None},
         )
         adata_padding.var_names = genes_to_add
         adata_padding.obs_names = adata.obs_names

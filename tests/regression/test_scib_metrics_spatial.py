@@ -22,6 +22,18 @@ import numpy as np
 import pytest
 
 
+def _require_scib_spatial_metrics() -> None:
+    """Skip when scib-metrics is missing or does not ship the spatial metric groups yet."""
+    benchmark = pytest.importorskip("scib_metrics.benchmark")
+    missing = [
+        name
+        for name in ("CoordinatePreservation", "NichePreservation", "DomainBoundary")
+        if not hasattr(benchmark, name)
+    ]
+    if missing:
+        pytest.skip(f"installed scib-metrics has no spatial metric groups: {missing}")
+
+
 # ---------------------------------------------------------------------------
 # Synthetic spatial datasets
 # ---------------------------------------------------------------------------
@@ -80,7 +92,9 @@ def _make_resolvi_adata(
     return adata
 
 
-def _make_scviva_adata(n_cells: int = 200, n_genes: int = 30, n_domains: int = 3, seed: int = 7) -> AnnData:
+def _make_scviva_adata(
+    n_cells: int = 200, n_genes: int = 30, n_domains: int = 3, seed: int = 7
+) -> AnnData:
     """Minimal spatially structured dataset for SCVIVA benchmarking."""
     import anndata
     import pandas as pd
@@ -147,7 +161,9 @@ def _train_scviva_graph(adata: AnnData, max_epochs: int = 10) -> AnnData:
         "expression_embedding_key": "X_scvi_fake",
     }
     k_nn = 5
-    adata.obsm["X_scvi_fake"] = np.random.default_rng(0).normal(size=(adata.n_obs, 10)).astype(np.float32)
+    adata.obsm["X_scvi_fake"] = (
+        np.random.default_rng(0).normal(size=(adata.n_obs, 10)).astype(np.float32)
+    )
     SCVIVA.preprocessing_anndata(adata, k_nn=k_nn, **setup_kwargs)
     SCVIVA.setup_anndata(adata, layer=None, batch_key="batch", **setup_kwargs)
     model = SCVIVA(adata)
@@ -178,7 +194,7 @@ def _build_benchmarker(
     )
 
     batch_corr = BatchCorrection(
-        bras=multi_batch,        # requires ≥2 batches within each label
+        bras=multi_batch,  # requires ≥2 batches within each label
         pcr_comparison=multi_batch,  # requires ≥2 batches globally
     )
     return Benchmarker(
@@ -217,7 +233,7 @@ def test_resolvi_scib_spatial_metrics():
     the graph-trained model, and that bio conservation metrics are above a
     reasonable floor.
     """
-    pytest.importorskip("scib_metrics")
+    _require_scib_spatial_metrics()
 
     adata = _make_resolvi_adata()
     adata = _train_resolvi_graph(adata, max_epochs=15)
@@ -264,8 +280,9 @@ def test_resolvi_graph_vs_ann_scib_spatial():
     center cells independently.  The graph path must not *degrade* any spatial
     metric versus the AnnDataLoader baseline.
     """
-    pytest.importorskip("scib_metrics")
+    _require_scib_spatial_metrics()
     from scvi.dataloaders import DataSplitter
+
     from scviva.dataloaders import GraphDataSplitter
     from scviva.model import ResolVI
 
@@ -321,9 +338,7 @@ def test_resolvi_graph_vs_ann_scib_spatial():
         vl = float(results.loc["X_legacy", col])
         print(f"  {col:<45} {vg:>8.3f}  {vl:>8.3f}")
         # graph must not degrade by more than 0.15 on any spatial metric
-        assert vg >= vl - 0.15, (
-            f"Graph {col}={vg:.3f} degraded vs legacy {col}={vl:.3f}"
-        )
+        assert vg >= vl - 0.15, f"Graph {col}={vg:.3f} degraded vs legacy {col}={vl:.3f}"
 
 
 @pytest.mark.benchmark
@@ -336,14 +351,14 @@ def test_scviva_scib_spatial_metrics():
     Uses a single-batch synthetic dataset, so bras and pcr_comparison are
     disabled (they require ≥2 batches within each label).
     """
-    pytest.importorskip("scib_metrics")
+    _require_scib_spatial_metrics()
     pytest.importorskip("scviva.model")
 
     adata = _make_scviva_adata(n_cells=200, n_domains=3, seed=7)
 
     try:
         adata = _train_scviva_graph(adata, max_epochs=10)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         pytest.skip(f"SCVIVA training failed (likely missing optional dep): {exc}")
 
     bm = _build_benchmarker(
@@ -384,7 +399,9 @@ def test_scib_spatial_metrics_unit_range():
     Sanity-check using a trivial random embedding — verifies metric bounds
     hold even for poor-quality latent spaces.
     """
-    pytest.importorskip("scib_metrics")
+    _require_scib_spatial_metrics()
+    import anndata
+    import pandas as pd
     from scib_metrics.benchmark import (
         BatchCorrection,
         Benchmarker,
@@ -393,8 +410,6 @@ def test_scib_spatial_metrics_unit_range():
         DomainBoundary,
         NichePreservation,
     )
-    import anndata
-    import pandas as pd
 
     rng = np.random.default_rng(99)
     n = 200

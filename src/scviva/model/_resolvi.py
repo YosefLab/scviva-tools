@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyro
+import torch
 from pyro.infer import Trace_ELBO
-from scvi import REGISTRY_KEYS
+from scvi import REGISTRY_KEYS, settings
 from scvi.data import AnnDataManager
 from scvi.data._utils import get_anndata_attribute
 from scvi.data.fields import (
@@ -26,11 +28,10 @@ from scvi.model._utils import (
 from scvi.model.base import ArchesMixin, BaseModelClass, PyroSampleMixin, PyroSviTrainMixin
 from scvi.model.base._de_core import _de_core
 from scvi.train._config import merge_kwargs
-from scvi.utils import de_dsp, setup_anndata_dsp
+from scvi.utils import de_dsp, setup_anndata_dsp, track
 
 from scviva.dataloaders import GraphDataSplitter
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin
-from scviva.model.base._resolvi_predictive import ResolVIPredictiveMixin
+from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
 from scviva.module._resolvae import RESOLVAE
 
 if TYPE_CHECKING:
@@ -41,13 +42,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Bump when ``_prepare_data`` changes the neighbors it computes, so that neighbors cached in
+# ``adata.uns["_resolvi_prepare_data_config"]`` by an older version are recomputed.
+_PREPARE_DATA_VERSION = 3
+
 
 class ResolVI(
     SpatialNeighborhoodMixin,
+    SpatialPredictiveMixin,
     SpatialBaseModel,
     PyroSviTrainMixin,
     PyroSampleMixin,
-    ResolVIPredictiveMixin,
     ArchesMixin,
     BaseModelClass,
 ):
@@ -60,6 +65,8 @@ class ResolVI(
         AnnData object that has been registered via :meth:`~scviva.model.ResolVI.setup_anndata`.
     n_hidden
         Number of nodes per hidden layer.
+    n_hidden_encoder
+        Number of nodes per hidden layer in the encoder.
     n_latent
         Dimensionality of the latent space.
     n_layers
@@ -76,6 +83,21 @@ class ResolVI(
 
         * ``'nb'`` - Negative binomial distribution
         * ``'poisson'`` - Poisson distribution
+    background_ratio
+        Prior for the background proportion. If ``None``, estimated from the data via
+        :meth:`compute_dataset_dependent_priors`.
+    median_distance
+        Kernel size in the RBF kernel used to weight distances between cells and their
+        neighbors. If ``None``, estimated from the data via
+        :meth:`compute_dataset_dependent_priors`.
+    semisupervised
+        Whether to use a semi-supervised model using the labels registered via
+        ``labels_key``.
+    mixture_k
+        Number of components in the Mixture-of-Gaussian prior.
+    downsample_counts
+        Whether to downsample counts during training using a log-normal library size
+        distribution estimated from the data.
     **model_kwargs
         Keyword args for :class:`~scviva.module.RESOLVAE`
 
@@ -172,6 +194,404 @@ class ResolVI(
         )
         self.init_params_ = self._get_init_params(locals())
 
+    # ------------------------------------------------------------------ #
+    # Pyro-specific overrides of SpatialPredictiveMixin defaults
+    # ------------------------------------------------------------------ #
+
+    @torch.inference_mode()
+    def get_latent_representation(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        give_mean: bool = True,
+        mc_samples: int = 1,
+        batch_size: int | None = None,
+        return_dist: bool = False,
+        backend: str = "cpu",
+    ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+        """Return the latent representation for each cell (Pyro path).
+
+        Parameters
+        ----------
+        adata
+            AnnData object. If ``None``, defaults to the model's registered adata.
+        indices
+            Indices of cells in adata to use. If ``None``, all cells are used.
+        give_mean
+            Give mean of distribution or sample from it.
+        mc_samples
+            Ignored (kept for API consistency with scVI).
+        batch_size
+            Minibatch size. Defaults to ``scvi.settings.batch_size``.
+        return_dist
+            Return distribution parameters instead of sampled values.
+        backend
+            ``"cpu"`` (default) returns :class:`~numpy.ndarray` output; ``"rapids"`` returns
+            :class:`cupy.ndarray` output (requires ``cupy``).
+
+        Returns
+        -------
+        Latent representation or ``(mean, variance)`` tuple if ``return_dist=True``.
+        """
+        import torch as _torch
+        from scvi.model._utils import parse_device_args as _parse_device_args
+
+        adata = self._validate_anndata(adata)
+        scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+        latent = []
+        latent_qzm = []
+        latent_qzv = []
+
+        _, _, device = _parse_device_args(
+            accelerator="auto",
+            devices="auto",
+            return_device="torch",
+            validate_single_device=True,
+        )
+
+        for tensors in scdl:
+            # Only the encoder is run: the neighbors' expression is not needed.
+            _, kwargs = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
+            kwargs = {k: v.to(device) if v is not None else v for k, v in kwargs.items()}
+
+            if kwargs["cat_covs"] is not None and self.module.encode_covariates:
+                categorical_input = list(_torch.split(kwargs["cat_covs"], 1, dim=1))
+            else:
+                categorical_input = ()
+
+            qz_m, qz_v, z = self.module.z_encoder(
+                _torch.log1p(kwargs["x"] / _torch.mean(kwargs["x"], dim=1, keepdim=True)),
+                kwargs["batch_index"],
+                *categorical_input,
+            )
+            qz = _torch.distributions.Normal(qz_m, qz_v.sqrt())
+            if give_mean:
+                z = qz.loc
+
+            latent += [z.cpu()]
+            latent_qzm += [qz.loc.cpu()]
+            latent_qzv += [qz.scale.square().cpu()]
+        result = (
+            (_torch.cat(latent_qzm).numpy(), _torch.cat(latent_qzv).numpy())
+            if return_dist
+            else _torch.cat(latent).numpy()
+        )
+        return self._maybe_rapids(result, backend)
+
+    @de_dsp.dedent
+    @torch.inference_mode()
+    def get_normalized_expression_importance(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        transform_batch: Sequence[int | str] | None = None,
+        gene_list: Sequence[str] | None = None,
+        library_size: float | None = 1,
+        n_samples: int = 30,
+        n_samples_overall: int = None,
+        batch_size: int | None = None,
+        weights: str | np.ndarray | None = None,
+        return_mean: bool = True,
+        return_numpy: bool | None = None,
+        library_scaling: bool = False,
+        size_scaling: bool = False,
+    ) -> np.ndarray | pd.DataFrame:
+        r"""Returns importance-sampled normalized gene expression (Pyro path).
+
+        Parameters
+        ----------
+        adata
+            AnnData object. If ``None``, defaults to the model's registered adata.
+        indices
+            Indices of cells to use.
+        transform_batch
+            Not supported. Kept for API consistency.
+        gene_list
+            Subset of genes to return.
+        library_size
+            Scale expression to this common library size.
+        n_samples
+            Number of posterior samples.
+        n_samples_overall
+            Overrides ``n_samples``; returns a flat sample array.
+        batch_size
+            Minibatch size.
+        weights
+            Precomputed importance weights. ``"uniform"`` disables importance sampling.
+        return_mean
+            Return the mean over samples.
+        return_numpy
+            Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
+        library_scaling
+            Multiply decoded expression by library size.
+        size_scaling
+            Divide by size factor (requires ``size_factor_key`` in ``setup_anndata``).
+
+        Returns
+        -------
+        Normalized expression array or DataFrame of shape ``(n_cells, n_genes)``.
+        """
+        import warnings as _warnings
+
+        from pyro import infer as _infer
+        from scvi.model._utils import parse_device_args
+
+        adata = self._validate_anndata(adata)
+
+        if indices is None:
+            indices = np.arange(adata.n_obs)
+        scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+
+        if transform_batch is not None:
+            warnings.warn(
+                "`transform_batch` is not supported by "
+                "`get_normalized_expression_importance` and will be ignored.",
+                UserWarning,
+                stacklevel=settings.warnings_stacklevel,
+            )
+
+        gene_mask = slice(None) if gene_list is None else adata.var_names.isin(gene_list)
+
+        if n_samples > 1 and return_mean is False:
+            if return_numpy is False:
+                _warnings.warn(
+                    "`return_numpy` must be `True` if `n_samples > 1` and `return_mean` "
+                    "is `False`, returning an `np.ndarray`.",
+                    UserWarning,
+                    stacklevel=settings.warnings_stacklevel,
+                )
+            return_numpy = True
+
+        exprs = []
+        weighting = []
+
+        _, _, device = parse_device_args(
+            accelerator="auto",
+            devices="auto",
+            return_device="torch",
+            validate_single_device=True,
+        )
+
+        for tensors in scdl:
+            # The corrected rate has no diffusion from the neighbors, so their expression
+            # is neither fetched nor encoded.
+            args, kwargs = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
+            kwargs = {k: v.to(device) if v is not None else v for k, v in kwargs.items()}
+            model_now = partial(self.module.model_simplified, corrected_rate=True)
+            importance_dist = _infer.Importance(
+                model_now, guide=self.module.guide.guide_simplified, num_samples=10 * n_samples
+            )
+            posterior = importance_dist.run(*args, **kwargs)
+            marginal = _infer.EmpiricalMarginal(posterior, sites=["mean_poisson", "px_scale"])
+            samples = torch.cat([marginal().unsqueeze(1) for i in range(n_samples)], 1)
+            log_weights = (
+                torch.distributions.Poisson(samples[0, ...] + 1e-3)
+                .log_prob(kwargs["x"].to(samples.device))
+                .sum(-1)
+            )
+            log_weights = log_weights / kwargs["x"].to(samples.device).sum(-1)
+            weighting.append(log_weights.reshape(-1).cpu())
+            if library_scaling or size_scaling:
+                if size_scaling:
+                    if "size_factor" in self.adata_manager.data_registry:
+                        size_factor = kwargs["size_factor"]
+                        samples[0, ...] = samples[0, ...] / size_factor.unsqueeze(0).repeat(
+                            n_samples, 1, 1
+                        )
+                    else:
+                        raise ValueError(
+                            "size_scaling is True but no size_factor_key was provided "
+                            "in setup_anndata."
+                        )
+                exprs.append(samples[0, ...].cpu())
+            else:
+                exprs.append(samples[1, ...].cpu())
+        exprs = torch.cat(exprs, axis=1).numpy()
+        exprs = exprs[..., gene_mask]
+        if return_mean:
+            exprs = exprs.mean(0)
+        weighting = torch.cat(weighting, axis=0).numpy()
+        if library_size is not None:
+            exprs = library_size * exprs
+
+        if n_samples_overall is not None:
+            exprs = exprs.reshape(-1, exprs.shape[-1])
+            n_samples_ = exprs.shape[0]
+            if weights == "uniform":
+                p = None
+            else:
+                weighting -= weighting.max()
+                weighting = np.exp(weighting)
+                p = weighting / weighting.sum(axis=0, keepdims=True)
+
+            ind_ = np.random.choice(n_samples_, n_samples_overall, p=p, replace=True)
+            exprs = exprs[ind_]
+
+        if return_numpy is None or return_numpy is False:
+            return pd.DataFrame(
+                exprs,
+                columns=adata.var_names[gene_mask],
+                index=adata.obs_names[indices],
+            )
+        else:
+            return exprs
+
+    @de_dsp.dedent
+    @torch.inference_mode()
+    def get_normalized_expression(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        transform_batch: Sequence[int | str] | None = None,
+        gene_list: Sequence[str] | None = None,
+        library_size: float | None = 1,
+        size_scaling: bool = False,
+        n_samples: int = 1,
+        n_samples_overall: int = None,
+        batch_size: int | None = None,
+        return_mean: bool = True,
+        return_numpy: bool | None = None,
+        silent: bool = True,
+        **kwargs,
+    ) -> np.ndarray | pd.DataFrame:
+        r"""Returns normalized gene expression (Pyro path).
+
+        Parameters
+        ----------
+        adata
+            AnnData object. If ``None``, defaults to the model's registered adata.
+        indices
+            Indices of cells to use.
+        transform_batch
+            Batch to condition on.
+        gene_list
+            Subset of genes to return.
+        library_size
+            Scale expression to this common library size.
+        size_scaling
+            Divide by size factor (requires ``size_factor_key`` in ``setup_anndata``).
+        n_samples
+            Number of posterior samples.
+        n_samples_overall
+            Overrides ``n_samples``.
+        batch_size
+            Minibatch size.
+        return_mean
+            Return the mean over samples.
+        return_numpy
+            Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
+        silent
+            Suppress progress bar.
+        **kwargs
+            Additional keyword arguments. Currently unused.
+
+        Returns
+        -------
+        Normalized expression array or DataFrame of shape ``(n_cells, n_genes)``.
+        """
+        import warnings as _warnings
+
+        from scvi.model._utils import _get_batch_code_from_category, parse_device_args
+
+        adata = self._validate_anndata(adata)
+
+        if indices is None:
+            indices = np.arange(adata.n_obs)
+        scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
+
+        transform_batch = _get_batch_code_from_category(
+            self.get_anndata_manager(adata, required=True), transform_batch
+        )
+
+        gene_mask = slice(None) if gene_list is None else adata.var_names.isin(gene_list)
+
+        if n_samples > 1 and return_mean is False:
+            if return_numpy is False:
+                _warnings.warn(
+                    "`return_numpy` must be `True` if `n_samples > 1` and `return_mean` "
+                    "is `False`, returning an `np.ndarray`.",
+                    UserWarning,
+                    stacklevel=settings.warnings_stacklevel,
+                )
+            return_numpy = True
+
+        exprs = []
+
+        _, _, device = parse_device_args(
+            accelerator="auto",
+            devices="auto",
+            return_device="torch",
+            validate_single_device=True,
+        )
+
+        for tensors in scdl:
+            per_batch_exprs = []
+            # Only the encoder and decoder of the cell itself are run: the neighbors'
+            # expression is not needed. The inputs do not depend on ``transform_batch``.
+            _, kw = self.module._get_fn_args_from_batch(tensors, load_neighbors=False)
+            kw = {k: v.to(device) if v is not None else v for k, v in kw.items()}
+            for batch in track(transform_batch, disable=silent):
+                if kw["cat_covs"] is not None and self.module.encode_covariates:
+                    categorical_input = list(torch.split(kw["cat_covs"], 1, dim=1))
+                else:
+                    categorical_input = ()
+
+                qz_m, qz_v, _ = self.module.z_encoder(
+                    torch.log1p(kw["x"] / torch.mean(kw["x"], dim=1, keepdim=True)),
+                    kw["batch_index"],
+                    *categorical_input,
+                )
+                z = torch.distributions.Normal(qz_m, qz_v.sqrt()).sample([n_samples])
+
+                if kw["cat_covs"] is not None:
+                    categorical_input = list(torch.split(kw["cat_covs"], 1, dim=1))
+                else:
+                    categorical_input = ()
+                if batch is not None:
+                    batch = torch.full_like(kw["batch_index"], batch)
+                else:
+                    batch = kw["batch_index"]
+
+                px_scale, _, px_rate, _ = self.module.model.decoder(
+                    self.module.model.dispersion, z, kw["library"], batch, *categorical_input
+                )
+                if size_scaling:
+                    if "size_factor" in self.adata_manager.data_registry:
+                        size_factor = kw["size_factor"]
+                        px_rate = px_rate / size_factor.reshape(-1, 1, 1)
+                        exp_ = px_rate
+                    else:
+                        raise ValueError(
+                            "size_scaling is True but no size_factor_key was provided "
+                            "in setup_anndata."
+                        )
+                else:
+                    exp_ = library_size * px_scale if library_size is not None else px_rate
+
+                exp_ = exp_[..., gene_mask]
+                per_batch_exprs.append(exp_[None].cpu())
+            per_batch_exprs = torch.cat(per_batch_exprs, dim=0).mean(0).numpy()
+            exprs.append(per_batch_exprs)
+
+        exprs = np.concatenate(exprs, axis=1)
+        if return_mean:
+            exprs = exprs.mean(0)
+
+        if n_samples_overall is not None:
+            exprs = exprs.reshape(-1, exprs.shape[-1])
+            n_samples_ = exprs.shape[0]
+            ind_ = np.random.choice(n_samples_, n_samples_overall, replace=True)
+            exprs = exprs[ind_]
+
+        if return_numpy is None or return_numpy is False:
+            return pd.DataFrame(
+                exprs,
+                columns=adata.var_names[gene_mask],
+                index=adata.obs_names[indices],
+            )
+        else:
+            return exprs
+
     def train(
         self,
         max_epochs: int = 50,
@@ -228,7 +648,25 @@ class ResolVI(
             ``None`` to disable the size guard.
         **kwargs
             Other keyword args for the Trainer.
+
+        Notes
+        -----
+        RESOLVI trains with Pyro SVI and maintains per-cell global parameters, so it does not
+        support a held-out validation set. ``train_size`` must be ``1.0`` and ``early_stopping``
+        is not available.
         """
+        train_size = kwargs.pop("train_size", 1.0)
+        if train_size != 1.0:
+            raise ValueError(
+                "RESOLVI does not support a validation set: it uses Pyro SVI with per-cell "
+                f"global parameters, so `train_size` must be 1.0 (got {train_size})."
+            )
+        if kwargs.pop("early_stopping", False):
+            raise ValueError(
+                "RESOLVI does not support `early_stopping` because it trains without a "
+                "validation set (`train_size` must be 1.0)."
+            )
+
         blocked = self._block_parameters.copy()
         for name, param in self.module.named_parameters():
             if not param.requires_grad:
@@ -314,12 +752,14 @@ class ResolVI(
         if slice_key is not None:
             batch_key = slice_key
         try:
-            import scanpy
-            from sklearn.neighbors._base import _kneighbors_from_graph
+            from sklearn.neighbors import NearestNeighbors
         except ImportError as err:
-            raise ImportError(
-                "Please install scanpy and scikit-learn -- `pip install scanpy`"
-            ) from err
+            raise ImportError("Please install scikit-learn -- `pip install scikit-learn`") from err
+
+        try:
+            import rapids_singlecell
+        except ImportError:
+            rapids_singlecell = None
 
         if batch_key is None:
             indices = [np.arange(adata.n_obs)]
@@ -332,16 +772,52 @@ class ResolVI(
         index_neighbor = np.zeros([adata.n_obs, n_neighbors], dtype=int)
 
         for index in indices:
-            sub_data = adata[index].copy()
-            try:
-                import rapids_singlecell
-
-                rapids_singlecell.pp.neighbors(
-                    sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
+            if rapids_singlecell is None:
+                # Exact search on the coordinates. Only the neighbor indices and distances
+                # are needed, so this skips the connectivity graph that
+                # ``scanpy.pp.neighbors`` builds on top of them, and the copy of the
+                # expression data that subsetting the AnnData would make.
+                coordinates = np.asarray(adata.obsm[spatial_rep])[index]
+                # One more than needed, as each cell is its own nearest neighbor.
+                distances, index_neighbor_batch = (
+                    NearestNeighbors(n_neighbors=n_neighbors + 1)
+                    .fit(coordinates)
+                    .kneighbors(coordinates)
                 )
-            except ImportError:
-                scanpy.pp.neighbors(sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep)
-            distances = sub_data.obsp["distances"] ** 2
+                # Drop each cell's entry for itself. It is not always in the first column
+                # (cells with identical coordinates), and is missing altogether when more
+                # than ``n_neighbors`` other cells share the coordinates: drop the last
+                # column for those.
+                keep = index_neighbor_batch != np.arange(len(index))[:, None]
+                keep[keep.all(axis=1), -1] = False
+                index_neighbor_batch = index_neighbor_batch[keep].reshape(-1, n_neighbors)
+                distance_neighbor[index, :] = distances[keep].reshape(-1, n_neighbors) ** 2
+                index_neighbor[index, :] = index[index_neighbor_batch]
+                continue
+
+            from scipy.sparse import csr_matrix
+            from sklearn.neighbors import sort_graph_by_row_values
+            from sklearn.neighbors._base import _kneighbors_from_graph
+
+            sub_data = adata[index].copy()
+            rapids_singlecell.pp.neighbors(
+                sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
+            )
+            # Square element-wise (``**`` on a sparse matrix is the matrix power D @ D),
+            # then sort each row by distance: ``_kneighbors_from_graph`` keeps the first
+            # ``n_neighbors`` stored entries per row.
+            distances = sub_data.obsp["distances"].power(2).tocoo()
+            # Drop each cell's entry for itself, which would otherwise be kept as the
+            # nearest "neighbor" below.
+            not_self = distances.row != distances.col
+            distances = csr_matrix(
+                (
+                    distances.data[not_self],
+                    (distances.row[not_self], distances.col[not_self]),
+                ),
+                shape=distances.shape,
+            )
+            distances = sort_graph_by_row_values(distances, warn_when_not_sorted=False)
 
             distance_neighbor[index, :], index_neighbor_batch = _kneighbors_from_graph(
                 distances, n_neighbors, return_distance=True
@@ -384,6 +860,8 @@ class ResolVI(
         prepare_data_kwargs
             Keyword args for :meth:`_prepare_data` (e.g. ``n_neighbors``, ``spatial_rep``).
         %(param_unlabeled_category)s
+        **kwargs
+            Keyword args for :meth:`~scvi.data.AnnDataManager.register_fields`.
         """
         setup_method_args = cls._get_setup_method_args(**locals())
         x = adata.X if layer is None else adata.layers[layer]
@@ -394,8 +872,26 @@ class ResolVI(
             if prepare_data_kwargs is None:
                 prepare_data_kwargs = {}
             spatial_rep = prepare_data_kwargs.get("spatial_rep", "X_spatial")
-            if spatial_rep in adata.obsm:
+            # The version marker invalidates neighbors cached by older releases.
+            effective_config = {
+                "batch_key": batch_key,
+                **prepare_data_kwargs,
+                "neighbor_algorithm_version": _PREPARE_DATA_VERSION,
+            }
+            stored_config = adata.uns.get("_resolvi_prepare_data_config", None)
+            neighbors_valid = (
+                stored_config == effective_config
+                and "index_neighbor" in adata.obsm
+                and "distance_neighbor" in adata.obsm
+                and int(adata.obsm["index_neighbor"].max()) < adata.n_obs
+            )
+            if not neighbors_valid and spatial_rep in adata.obsm:
+                print(
+                    "Preparing data for training. This may take a while. "
+                    "RAPIDS SingleCell will be used if installed."
+                )
                 cls._prepare_data(adata, batch_key=batch_key, **prepare_data_kwargs)
+                adata.uns["_resolvi_prepare_data_config"] = effective_config
             elif "index_neighbor" not in adata.obsm:
                 raise KeyError(
                     f"Spatial key '{spatial_rep}' not found in adata.obsm and no pre-computed "
@@ -434,19 +930,36 @@ class ResolVI(
         cls.register_manager(adata_manager)
 
     def compute_dataset_dependent_priors(self, n_small_genes=None):
-        """Compute dataset-dependent priors for background ratio and median distance."""
+        """Compute dataset-dependent priors for background ratio and median distance.
+
+        Parameters
+        ----------
+        n_small_genes
+            Number of lowest-total-count genes whose per-cell mean expression (relative to the
+            cell's mean expression over all genes) is averaged to estimate the background ratio.
+            If ``None``, defaults to ``n_genes // 50``.
+
+        Returns
+        -------
+        Dictionary with keys ``"background_ratio"``, ``"median_distance"``,
+        ``"mean_log_counts"`` and ``"std_log_counts"``.
+        """
         x = self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
         n_small_genes = x.shape[1] // 50 if n_small_genes is None else int(n_small_genes)
         smallest_means = x[:, np.array(x.sum(0)).flatten().argsort()[:n_small_genes]].mean(
             1
         ) / np.array(x.mean(1))
-        background_ratio = np.mean(np.array(smallest_means))
+        # Cast off numpy's float64 scalars: RESOLVAE registers these as buffers via
+        # torch.tensor(...), which otherwise inherits float64 and can't move to MPS
+        # (no float64 kernel support there), matching the float() idiom already used
+        # for downsample_counts_mean/std in RESOLVAE.
+        background_ratio = float(np.mean(np.array(smallest_means)))
 
         distance = self.adata_manager.get_from_registry("distance_neighbor")
-        median_distance = np.median(np.partition(distance, 5)[:, 5])
+        median_distance = float(np.median(np.partition(distance, 5)[:, 5]))
         log_library_size = np.log1p(np.array(x.sum(1)))
-        mean_log_counts = np.median(log_library_size)
-        std_log_counts = np.std(log_library_size)
+        mean_log_counts = float(np.median(log_library_size))
+        std_log_counts = float(np.std(log_library_size))
 
         return {
             "background_ratio": background_ratio,
@@ -545,7 +1058,6 @@ class ResolVI(
                 return_numpy=True,
                 n_samples=n_samples,
                 batch_size=batch_size,
-                weights=weights,
                 return_mean=False,
                 size_scaling=size_scaling,
             )
@@ -694,17 +1206,20 @@ class ResolVI(
         if indices is None:
             indices = np.arange(adata.n_obs)
 
-        sampled_prediction = self.sample_posterior(
-            adata=adata,
-            indices=indices,
-            model=self.module.model_corrected,
-            return_sites=["probs_prediction"],
-            num_samples=num_samples,
-            return_samples=False,
-            batch_size=batch_size,
-            summary_frequency=10,
-            return_observed=True,
-        )
+        # The prediction only depends on the latent of the cell itself, and the corrected
+        # model has no diffusion from the neighbors: do not fetch or encode them.
+        with self.module.skip_neighbors():
+            sampled_prediction = self.sample_posterior(
+                adata=adata,
+                indices=indices,
+                model=self.module.model_corrected,
+                return_sites=["probs_prediction"],
+                num_samples=num_samples,
+                return_samples=False,
+                batch_size=batch_size,
+                summary_frequency=10,
+                return_observed=True,
+            )
         y_pred = sampled_prediction["post_sample_means"]["probs_prediction"]
 
         if not soft:

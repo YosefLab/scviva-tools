@@ -325,8 +325,7 @@ def test_scviva_graph_encoder_activates_with_x_n():
         batch = batch.to(device)
         inf_inputs = model.module._get_inference_input(batch)
         inf_inputs = {
-            k: v.to(device) if isinstance(v, torch.Tensor) else v
-            for k, v in inf_inputs.items()
+            k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in inf_inputs.items()
         }
         inf_out = model.module.inference(**inf_inputs)
 
@@ -334,7 +333,9 @@ def test_scviva_graph_encoder_activates_with_x_n():
     assert inf_out["dynamic_eta"] is not None, "dynamic_eta must be populated"
     assert inf_out["z_spatial"].shape == (batch.x.shape[0], model.module.n_latent)
     assert inf_out["dynamic_eta"].shape == (
-        batch.x.shape[0], model.n_labels, model.module.n_latent
+        batch.x.shape[0],
+        model.n_labels,
+        model.module.n_latent,
     )
 
 
@@ -369,8 +370,7 @@ def test_scviva_graph_encoder_dynamic_eta_uses_niche_embedding_dim():
         batch = batch.to(device)
         inf_inputs = model.module._get_inference_input(batch)
         inf_inputs = {
-            k: v.to(device) if isinstance(v, torch.Tensor) else v
-            for k, v in inf_inputs.items()
+            k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in inf_inputs.items()
         }
         inf_out = model.module.inference(**inf_inputs)
 

@@ -1,0 +1,124 @@
+name: Test
+
+on:
+  push:
+    branches: [main, "[0-9]+.[0-9]+.x"]
+  pull_request:
+    branches: [main, "[0-9]+.[0-9]+.x"]
+  schedule:
+    - cron: "0 10 * * *" # runs at 10:00 UTC (03:00 PST) every day
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_CONSTRAINT: .github/constraints-ci.txt # CI-only torch<2.16 pin until pyro supports torch 2.16
+
+jobs:
+  # Get the test environments from hatch as defined in pyproject.toml.
+  # This ensures that pyproject.toml is the single point of truth for test definitions and the same tests are
+  # run locally and on continuous integration.
+  # Check [tool.hatch.envs.hatch-test] in pyproject.toml and https://hatch.pypa.io/latest/environment/ for details.
+  get-environments:
+    runs-on: ubuntu-latest
+    outputs:
+      envs: ${{ steps.get-envs.outputs.envs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Get test environments
+        id: get-envs
+        run: |
+          ENVS_JSON=$(uvx hatch env show --json | jq -c 'to_entries
+            | map(
+                select(.key | startswith("hatch-test"))
+                | { name: .key, python: .value.python }
+              )')
+          echo "envs=${ENVS_JSON}" | tee $GITHUB_OUTPUT
+
+  # Run tests through hatch. Spawns a separate runner for each environment defined in the hatch matrix obtained above.
+  test:
+    needs: get-environments
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        env: ${{ fromJSON(needs.get-environments.outputs.envs) }}
+
+    name: integration (${{ matrix.env.python }})
+    runs-on: ${{ matrix.os }}
+
+    defaults:
+      run:
+        shell: bash -e {0} # -e to fail on error
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.env.python }}
+      - name: Create hatch environment
+        run: uvx hatch env create ${{ matrix.env.name }}
+      - name: List all installed package versions
+        run: uvx hatch run ${{ matrix.env.name }}:uv pip list
+      # numba compiles pynndescent/umap/scanpy kernels on first use, which takes minutes under
+      # coverage. The compiled code is reusable as long as the installed packages are the ones
+      # in the uv cache, so it is keyed on the same files as that cache.
+      - name: Cache numba JIT output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/numba-jit
+          key: numba-jit-${{ runner.os }}-${{ matrix.env.python }}-${{ hashFiles('pyproject.toml', '.github/constraints-ci.txt') }}
+      - name: Run tests using hatch
+        env:
+          MPLBACKEND: agg
+          PLATFORM: ${{ matrix.os }}
+          DISPLAY: :42
+          COLUMNS: 120
+          NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-jit
+          # sys.monitoring-based tracer: far less overhead in third-party code than the default.
+          COVERAGE_CORE: sysmon
+        run: uvx hatch run ${{ matrix.env.name }}:run-cov -v --color=yes --durations=25
+      - name: Generate coverage report
+        run: |
+          test -f .coverage || uvx hatch run ${{ matrix.env.name }}:cov-combine
+          uvx hatch run ${{ matrix.env.name }}:cov-report   # report visibly
+          uvx hatch run ${{ matrix.env.name }}:coverage xml # create report for upload
+      - name: Upload coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        if: matrix.env.python == '3.13'
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: integration
+
+  # Check that all tests defined above pass. This makes it easy to set a single "required" test in branch
+  # protection instead of having to update it whenever the matrix changes. See https://github.com/re-actors/alls-green.
+  check:
+    name: Tests pass in all hatch environments
+    if: always()
+    needs:
+      - get-environments
+      - test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}

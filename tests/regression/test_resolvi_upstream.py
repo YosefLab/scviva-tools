@@ -11,9 +11,18 @@ import pytest
 import scvi as scvi_pkg
 import torch
 from scvi.data import synthetic_iid
-from scvi.external.resolvi import RESOLVI as ScviResolVI
 
 from scviva.model import ResolVI as SpatialResolVI
+
+# The spatial models were removed from scvi-tools in 1.6, so these upstream comparisons
+# only run against older scvi-tools releases.
+try:
+    from scvi.external.resolvi import RESOLVI as ScviResolVI
+except ImportError:
+    pytest.skip(
+        "scvi-tools no longer ships scvi.external.resolvi (removed in 1.6)",
+        allow_module_level=True,
+    )
 
 SEED = 42
 N_EPOCHS = 1
@@ -43,12 +52,22 @@ def _train_scvi(adata, seed=SEED, **model_kwargs):
     return model
 
 
+def _reuse_neighbors(adata) -> bool:
+    """Whether scviva should reuse the neighbors scvi already stored in ``adata.obsm``.
+
+    The models are compared on identical neighbors. Their ``_prepare_data`` deliberately
+    differ: scvi-tools (<= 1.5.2) squares the sparse distance matrix with ``**``, a matrix
+    power, while scviva squares it element-wise (covered in ``tests/model/test_resolvi.py``).
+    """
+    return "index_neighbor" in adata.obsm
+
+
 def _train_scviva(adata, seed=SEED, **model_kwargs):
-    """Train scviva.ResolVI with a fixed seed."""
+    """Train scviva.ResolVI with a fixed seed, on the neighbors scvi computed if present."""
     scvi_pkg.settings.seed = seed
     torch.manual_seed(seed)
     np.random.seed(seed)
-    SpatialResolVI.setup_anndata(adata)
+    SpatialResolVI.setup_anndata(adata, prepare_data=not _reuse_neighbors(adata))
     model = SpatialResolVI(adata, **model_kwargs)
     model.train(max_epochs=N_EPOCHS, lr=1e-3)
     return model
@@ -146,16 +165,14 @@ def test_resolvi_differential_expression_runs(adata):
 @pytest.mark.parametrize("weights", ["importance", "uniform"])
 def test_resolvi_differential_expression_weights(adata, weights):
     """DE with both weight types must produce same-shaped results in both implementations."""
-    if weights == "uniform":
-        scvi_model = _train_scvi(adata)
-        spatial_model = _train_scviva(adata)
-        de_scvi = scvi_model.differential_expression(groupby="labels", weights=weights)
-        de_spatial = spatial_model.differential_expression(groupby="labels", weights=weights)
-    else:
-        scvi_model = _train_scvi(adata)
-        spatial_model = _train_scviva(adata)
-        de_scvi = scvi_model.differential_expression(groupby="labels", weights=weights)
-        de_spatial = spatial_model.differential_expression(groupby="labels", weights=weights)
+    scvi_model = _train_scvi(adata)
+    spatial_model = _train_scviva(adata)
+    # One group against the rest: importance weights are sampled per cell, so testing every
+    # label takes three times as long and exercises the same code.
+    group = adata.obs["labels"].cat.categories[0]
+    de_kwargs = {"groupby": "labels", "group1": group, "weights": weights}
+    de_scvi = scvi_model.differential_expression(**de_kwargs)
+    de_spatial = spatial_model.differential_expression(**de_kwargs)
 
     assert de_scvi.shape == de_spatial.shape
 
@@ -172,7 +189,9 @@ def test_resolvi_size_factor_matches(adata):
     scvi_pkg.settings.seed = SEED
     torch.manual_seed(SEED)
     np.random.seed(SEED)
-    SpatialResolVI.setup_anndata(adata, size_factor_key="cell_area")
+    SpatialResolVI.setup_anndata(
+        adata, size_factor_key="cell_area", prepare_data=not _reuse_neighbors(adata)
+    )
     spatial_model = SpatialResolVI(adata, size_scaling=True)
     spatial_model.train(max_epochs=N_EPOCHS)
 

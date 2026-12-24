@@ -39,4 +39,4 @@ patterns across disease states.
 
 ## References
 
-- Boyeau et al. (2019) *Deep generative models for detecting differential expression*. bioRxiv.
+- Boyeau et al. (2019) _Deep generative models for detecting differential expression_. bioRxiv.

@@ -19,14 +19,13 @@ env/
 ENV/
 
 # Testing
-.pytest_cache/
-.coverage
+.*cache/
+.coverage*
 coverage.xml
 htmlcov/
 
 # IDE
 .idea/
-.vscode/
 *.swp
 *.swo
 
@@ -38,12 +37,21 @@ htmlcov/
 *.whl
 MANIFEST
 
-# Ruff cache
-.ruff_cache/
-
 # ReadTheDocs
 /docs/_build/
+/docs/jupyter_execute/
+/docs/api/reference/
+
+# Pooch dataset download caches (e.g. load_visium_mouse_colon_dataset())
+/data/
+/docs/tutorials/data/
+
+# gseapy/EnrichR default output dir (e.g. destvi_utils.explore_gamma_space())
+/docs/tutorials/test/
 
 # OS
 .DS_Store
 Thumbs.db
+/docs/architecture/*.html
+/docs/superpowers/
+/.claude/

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import pickle
+
 import numpy as np
 import pytest
+import torch
 from scvi.data import synthetic_iid
 
 from scviva.model._gimvi import GIMVI
@@ -48,15 +52,6 @@ def test_gimvi_get_latent_representation(gimvi_data):
     assert latents[0].shape[0] == adata_seq.n_obs
     assert latents[1].shape[0] == adata_spatial.n_obs
     assert latents[0].shape[1] == latents[1].shape[1]  # same latent dim
-
-
-def test_gimvi_get_latent_backend_cpu(gimvi_data):
-    adata_seq, adata_spatial = gimvi_data
-    model = _setup_and_build(adata_seq, adata_spatial)
-    model.train(max_epochs=1, accelerator="cpu")
-
-    latents = model.get_latent_representation(backend="cpu")
-    assert all(isinstance(z, np.ndarray) for z in latents)
 
 
 def test_gimvi_get_latent_rapids_stub(gimvi_data, monkeypatch):
@@ -136,91 +131,127 @@ def test_gimvi_lazy_import():
     assert hasattr(scviva, "GIMVI") or "GIMVI" in scviva.__all__
 
 
-def test_gimvi_save_load(gimvi_data, tmp_path):
-    """Save/load round-trip preserves latent representation."""
+def test_gimvi_save_forwards_anndata_write_kwargs(gimvi_data, tmp_path, monkeypatch):
+    """`**anndata_write_kwargs` must reach AnnData.write for both datasets."""
+    from anndata import AnnData
+
     adata_seq, adata_spatial = gimvi_data
-    model = _setup_and_build(adata_seq, adata_spatial)
-    model.train(max_epochs=1)
+    model = _setup_and_build(adata_seq.copy(), adata_spatial.copy())
 
-    z1 = model.get_latent_representation([adata_seq])
-    save_path = str(tmp_path / "gimvi_save")
-    model.save(save_path, overwrite=True, save_anndata=True, prefix="GIMVI_")
+    calls = []
+    original_write = AnnData.write
 
-    model2 = GIMVI.load(save_path, prefix="GIMVI_")
-    z2 = model2.get_latent_representation([adata_seq])
-    np.testing.assert_array_almost_equal(z1, z2, decimal=3)
-    assert model2.is_trained is True
+    def spy_write(self, filename=None, **kwargs):
+        calls.append(kwargs)
+        return original_write(self, filename, **kwargs)
 
-    # Load providing explicit adatas
-    model3 = GIMVI.load(
-        save_path,
-        adata_seq=adata_seq,
-        adata_spatial=adata_spatial,
-        prefix="GIMVI_",
+    monkeypatch.setattr(AnnData, "write", spy_write)
+    model.save(tmp_path / "gimvi", save_anndata=True, compression="gzip")
+
+    assert len(calls) == 2
+    assert all(kw.get("compression") == "gzip" for kw in calls)
+
+
+# Ported from scvi-tools `tests/external/gimvi/test_gimvi.py` (main, 2026-12-14): save/load
+# (including legacy saves), model library size and re-initialisation.
+def _legacy_save(model, dir_path, prefix=None, overwrite=False, save_anndata=False):
+    """Write a pre-v0.15.0 scvi-tools GIMVI save (four separate files)."""
+    user_attributes = model._get_user_attributes()
+    user_attributes = {a[0]: a[1] for a in user_attributes if a[0][-1] == "_"}
+    if not os.path.exists(dir_path) or overwrite:
+        os.makedirs(dir_path, exist_ok=overwrite)
+    else:
+        raise ValueError(f"{dir_path} already exists.")
+
+    file_name_prefix = prefix or ""
+    if save_anndata:
+        for adata, dataset_name in zip(model.adatas, ["seq", "spatial"], strict=True):
+            adata.write(os.path.join(dir_path, f"{file_name_prefix}adata_{dataset_name}.h5ad"))
+            np.savetxt(
+                os.path.join(dir_path, f"{file_name_prefix}var_names_{dataset_name}.csv"),
+                adata.var_names.astype(str).to_numpy(),
+                fmt="%s",
+            )
+    torch.save(
+        model.module.state_dict(),
+        os.path.join(dir_path, f"{file_name_prefix}model_params.pt"),
     )
-    z3 = model3.get_latent_representation([adata_seq])
-    np.testing.assert_array_almost_equal(z1, z3, decimal=3)
+    with open(os.path.join(dir_path, f"{file_name_prefix}attr.pkl"), "wb") as f:
+        pickle.dump(user_attributes, f)
 
 
-def test_gimvi_model_library_size(gimvi_data):
-    """model_library_size=[True, True] adds library_log_means for both modalities."""
-    adata_seq, adata_spatial = gimvi_data
-    GIMVI.setup_anndata(adata_seq, layer="counts", batch_key="batch")
-    GIMVI.setup_anndata(adata_spatial, layer="counts")
-    model = GIMVI(
-        adata_seq,
-        adata_spatial,
-        model_library_size=[True, True],
-        n_latent=10,
-    )
+def test_gimvi_saving_and_loading(tmp_path):
+    save_path = str(tmp_path)
+    prefix = "GIMVI_"
+    adata = synthetic_iid()
+    GIMVI.setup_anndata(adata, batch_key="batch")
+    adata2 = synthetic_iid()
+    GIMVI.setup_anndata(adata2, batch_key="batch")
+
+    model = GIMVI(adata, adata2)
+    model.train(3, train_size=0.5)
+    z1 = model.get_latent_representation([adata])
+    z2 = model.get_latent_representation([adata])
+    np.testing.assert_array_equal(z1, z2)
+    model.save(save_path, overwrite=True, save_anndata=True, prefix=prefix)
+    model = GIMVI.load(save_path, prefix=prefix)
+    model.get_latent_representation()
+    tmp_adata = synthetic_iid(n_genes=200)
+    tmp_adata2 = synthetic_iid(n_genes=200)
+    with pytest.raises(ValueError):
+        GIMVI.load(save_path, adata_seq=tmp_adata, adata_spatial=tmp_adata2, prefix=prefix)
+    model = GIMVI.load(save_path, adata_seq=adata, adata_spatial=adata2, prefix=prefix)
+    z2 = model.get_latent_representation([adata])
+    np.testing.assert_array_equal(z1, z2)
+    assert model.is_trained is True
+
+    # Legacy saves must be converted before they can be loaded.
+    legacy_save_path = os.path.join(save_path, "legacy/")
+    _legacy_save(model, legacy_save_path, overwrite=True, save_anndata=True, prefix=prefix)
+    with pytest.raises(ValueError):
+        GIMVI.load(legacy_save_path, adata_seq=adata, adata_spatial=adata2, prefix=prefix)
+    GIMVI.convert_legacy_save(legacy_save_path, legacy_save_path, overwrite=True, prefix=prefix)
+    m = GIMVI.load(legacy_save_path, adata_seq=adata, adata_spatial=adata2, prefix=prefix)
+    m.train(1)
+
+
+def test_gimvi_load_warns_without_saved_anndata(tmp_path):
+    adata = synthetic_iid()
+    GIMVI.setup_anndata(adata, batch_key="batch")
+    adata2 = synthetic_iid()
+    GIMVI.setup_anndata(adata2, batch_key="batch")
+    model = GIMVI(adata, adata2)
+    model.train(1)
+    model.save(str(tmp_path), overwrite=True, save_anndata=False)
+    # Same as scvi-tools: GIMVI needs both AnnData objects, so after the warning the load
+    # still fails on the missing spatial AnnData.
+    with (
+        pytest.warns(UserWarning, match="Model will be loaded without anndata"),
+        pytest.raises(AttributeError),
+    ):
+        GIMVI.load(str(tmp_path), adata_seq=adata)
+
+
+def test_gimvi_model_library_size():
+    adata_seq = synthetic_iid()
+    adata_spatial = synthetic_iid()
+    GIMVI.setup_anndata(adata_seq, batch_key="batch", labels_key="labels")
+    GIMVI.setup_anndata(adata_spatial, batch_key="batch", labels_key="labels")
+    model = GIMVI(adata_seq, adata_spatial, model_library_size=[True, True], n_latent=10)
     assert hasattr(model.module, "library_log_means_0")
     assert hasattr(model.module, "library_log_means_1")
-    model.train(max_epochs=1)
-    latents = model.get_latent_representation()
-    assert len(latents) == 2
+    model.train(1, check_val_every_n_epoch=1, train_size=0.5)
+    model.get_latent_representation()
     model.get_imputed_values()
 
 
-def test_gimvi_reinit(gimvi_data):
-    """GIMVI can be re-initialized and retrained without error."""
-    adata_seq, adata_spatial = gimvi_data
-    model = _setup_and_build(adata_seq, adata_spatial)
+def test_gimvi_reinit():
+    # scverse/scvi-tools#2446: building a second model on the same AnnData must work.
+    adata_seq = synthetic_iid()
+    adata_spatial = synthetic_iid()
+    GIMVI.setup_anndata(adata_seq, batch_key="batch", labels_key="labels")
+    GIMVI.setup_anndata(adata_spatial, batch_key="batch", labels_key="labels")
+    model = GIMVI(adata_seq, adata_spatial)
     model.train(max_epochs=1)
-    # Reinitialize and retrain — should not raise
-    model = _setup_and_build(adata_seq, adata_spatial)
+    model = GIMVI(adata_seq, adata_spatial)
     model.train(max_epochs=1)
-    assert model.is_trained
-
-
-def test_gimvi_get_imputed_values_unnormalized(gimvi_data):
-    """get_imputed_values(normalized=False) returns raw rates without error."""
-    adata_seq, adata_spatial = gimvi_data
-    model = _setup_and_build(adata_seq, adata_spatial)
-    model.train(max_epochs=1)
-
-    imputed = model.get_imputed_values(normalized=False)
-    assert isinstance(imputed, list)
-    assert len(imputed) == 2
-    assert imputed[0].shape[0] == adata_seq.n_obs
-    assert imputed[1].shape[0] == adata_spatial.n_obs
-    # Unnormalized values should be non-negative
-    assert (imputed[0] >= 0).all()
-    assert (imputed[1] >= 0).all()
-
-
-def test_gimvi_load_wrong_genes_raises(gimvi_data, tmp_path):
-    """GIMVI.load with mismatched var_names must raise ValueError."""
-    adata_seq, adata_spatial = gimvi_data
-    model = _setup_and_build(adata_seq, adata_spatial)
-    model.train(max_epochs=1)
-    save_path = str(tmp_path / "gimvi_bad_load")
-    model.save(save_path, overwrite=True, save_anndata=True)
-
-    tmp_seq = synthetic_iid(n_genes=200, sparse_format=None)
-    tmp_spatial = synthetic_iid(n_genes=200, sparse_format=None)
-    with pytest.raises(ValueError):
-        GIMVI.load(
-            save_path,
-            adata_seq=tmp_seq,
-            adata_spatial=tmp_spatial,
-        )

@@ -9,11 +9,20 @@ import numpy as np
 import pytest
 import torch
 from scvi.data import synthetic_iid
-from scvi.external import RNAStereoscope as ScviRNA
-from scvi.external import SpatialStereoscope as ScviSpatial
 
 from scviva.external.stereoscope._model import RNAStereoscope as SpatialRNA
 from scviva.external.stereoscope._model import SpatialStereoscope as SpatialSpatial
+
+# The spatial models were removed from scvi-tools in 1.6, so these upstream comparisons
+# only run against older scvi-tools releases.
+try:
+    from scvi.external import RNAStereoscope as ScviRNA
+    from scvi.external import SpatialStereoscope as ScviSpatial
+except ImportError:
+    pytest.skip(
+        "scvi-tools no longer ships scvi.external stereoscope (removed in 1.6)",
+        allow_module_level=True,
+    )
 
 SEED = 42
 N_EPOCHS = 1

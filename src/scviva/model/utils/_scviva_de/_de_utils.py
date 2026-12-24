@@ -1,18 +1,17 @@
 import numpy as np
 from rich import print
 from scipy.sparse import csr_matrix
-from scvi.utils import dependencies
 
 
 def adjusted_nearest_neighbors(
-    cell_samples: np.array,
-    cell_coordinates: np.array,
-    cell_labels: np.array,
+    cell_samples: np.ndarray,
+    cell_coordinates: np.ndarray,
+    cell_labels: np.ndarray,
     radius: int | None = None,
     k_nn: int | None = None,
     return_sparse: bool = True,
 ) -> np.ndarray | csr_matrix:
-    """Compute the adjacency matrix for the neighborhood of each sample."
+    """Compute the adjacency matrix for the neighborhood of each sample.
 
     Parameters
     ----------
@@ -94,19 +93,3 @@ def adjusted_nearest_neighbors(
 
 def _get_nonzero_indices_from_rows(csr_matrix, row_idx):
     return np.unique(csr_matrix[row_idx].indices)
-
-
-@dependencies("matplotlib")
-def get_connectivity_distribution(csr_matrix):
-    import matplotlib.pyplot as plt
-
-    # Get the number of non-zero entries per row
-    row_counts = np.diff(csr_matrix.indptr)
-
-    # Create the histogram
-    fig, ax = plt.subplots()
-    ax.hist(row_counts, bins=np.max(row_counts) + 1, density=True)
-    ax.set_xlabel("Number of non-zero entries")
-    ax.set_ylabel("Number of rows")
-    ax.set_title("Histogram of non-zero entries per row")
-    plt.show()

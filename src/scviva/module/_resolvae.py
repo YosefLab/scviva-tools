@@ -1,6 +1,7 @@
 """Main module."""
 
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from typing import Literal
 
 import numpy as np
@@ -155,6 +156,8 @@ class RESOLVAEModel(PyroModule):
         self.n_obs = n_obs
         self.n_neighbors = n_neighbors
         self.expression_anntorchdata = expression_anntorchdata
+        # Whether minibatches include neighbor expression, see ``RESOLVAE.skip_neighbors``.
+        self._load_neighbors = True
         self.semisupervised = semisupervised
         self.eps = torch.tensor(1e-6)
         self.encode_covariates = encode_covariates
@@ -174,8 +177,8 @@ class RESOLVAEModel(PyroModule):
             )
         self.register_buffer("px_r", init_px_r)
 
-        self.register_buffer("median_distance", torch.tensor(median_distance))
-        self.register_buffer("sparsity_diffusion", torch.tensor(sparsity_diffusion))
+        self.register_buffer("median_distance", torch.tensor(float(median_distance)))
+        self.register_buffer("sparsity_diffusion", torch.tensor(float(sparsity_diffusion)))
         self.register_buffer("gene_dummy", torch.ones([n_batch, n_input]))
 
         if self.semisupervised:
@@ -194,9 +197,9 @@ class RESOLVAEModel(PyroModule):
             "prior_proportions",
             torch.tensor(
                 [
-                    prior_true_amount,
-                    prior_diffusion_amount,
-                    10 * background_ratio * prior_true_amount + 1e-3,
+                    float(prior_true_amount),
+                    float(prior_diffusion_amount),
+                    float(10 * background_ratio * prior_true_amount + 1e-3),
                 ]
             ),
         )
@@ -305,7 +308,24 @@ class RESOLVAEModel(PyroModule):
         flat_neighbors = ind_neighbors.reshape(-1).to(device=cache.device, dtype=torch.long)
         return cache.index_select(0, flat_neighbors)
 
-    def _get_fn_args_from_batch(self, tensor_dict: dict[str, torch.Tensor]) -> Iterable | dict:
+    def _get_fn_args_from_batch(
+        self, tensor_dict: dict[str, torch.Tensor], load_neighbors: bool | None = None
+    ) -> Iterable | dict:
+        """Collect the arguments of the model and guide from a minibatch.
+
+        Parameters
+        ----------
+        tensor_dict
+            Minibatch tensors.
+        load_neighbors
+            Whether to fetch (and densify) the expression of the spatial neighbors of each
+            cell, ``x_n``. It is by far the largest tensor of the minibatch and is only read
+            by the diffusion term of the model, so callers that do not evaluate that term can
+            pass ``False`` to get ``x_n=None`` instead. If ``None``, falls back to the module
+            default, which is ``True`` outside of :meth:`RESOLVAE.skip_neighbors`.
+        """
+        if load_neighbors is None:
+            load_neighbors = self._load_neighbors
         x = tensor_dict[REGISTRY_KEYS.X_KEY]
         y = tensor_dict[REGISTRY_KEYS.LABELS_KEY].long().ravel()
         batch_index = tensor_dict[REGISTRY_KEYS.BATCH_KEY]
@@ -314,34 +334,34 @@ class RESOLVAEModel(PyroModule):
         cat_covs = tensor_dict.get(cat_key)
 
         ind_x = tensor_dict[REGISTRY_KEYS.INDICES_KEY].long().ravel()
-        if self._use_neighbor_expression_cache and "index_neighbor" in tensor_dict:
-            distances_n = (
-                tensor_dict["distances_n"]
-                if "distances_n" in tensor_dict
-                else tensor_dict["distance_neighbor"]
-            )
-            ind_neighbors = tensor_dict["index_neighbor"].long()
-            x_n = self._get_neighbor_expression_from_cache(ind_neighbors, x)
-        elif "x_n" in tensor_dict:
-            x_n = tensor_dict["x_n"]
-            distances_n = (
-                tensor_dict["distances_n"]
-                if "distances_n" in tensor_dict
-                else tensor_dict["distance_neighbor"]
-            )
-        else:
-            distances_n = tensor_dict["distance_neighbor"]
-            ind_neighbors = tensor_dict["index_neighbor"].long()
-            x_n = self.expression_anntorchdata[ind_neighbors.cpu().numpy().flatten(), :]["X"]
-            if isinstance(x_n, np.ndarray):
-                x_n = torch.from_numpy(x_n)
-        x_n = x_n.to(x.device)
+        distances_n = (
+            tensor_dict["distances_n"]
+            if "distances_n" in tensor_dict
+            else tensor_dict["distance_neighbor"]
+        )
 
         if x.layout is torch.sparse_csr or x.layout is torch.sparse_csc:
             x = x.to_dense()
-        if x_n.layout is torch.sparse_csr or x_n.layout is torch.sparse_csc:
-            x_n = x_n.to_dense()
-        x_n = x_n.reshape(x.shape[0], -1)
+
+        if load_neighbors:
+            if self._use_neighbor_expression_cache and "index_neighbor" in tensor_dict:
+                # Device-side gather from the dense expression cache.
+                ind_neighbors = tensor_dict["index_neighbor"].long()
+                x_n = self._get_neighbor_expression_from_cache(ind_neighbors, x)
+            elif "x_n" in tensor_dict:
+                # Neighbor expression precomputed by the graph dataloader.
+                x_n = tensor_dict["x_n"]
+            else:
+                ind_neighbors = tensor_dict["index_neighbor"].long()
+                x_n = self.expression_anntorchdata[ind_neighbors.cpu().numpy().flatten(), :]["X"]
+                if isinstance(x_n, np.ndarray):
+                    x_n = torch.from_numpy(x_n)
+            x_n = x_n.to(x.device)
+            if x_n.layout is torch.sparse_csr or x_n.layout is torch.sparse_csc:
+                x_n = x_n.to_dense()
+            x_n = x_n.reshape(x.shape[0], -1)
+        else:
+            x_n = None
         library = torch.log(torch.sum(x, dim=1, keepdim=True))
         size_factor = tensor_dict.get(REGISTRY_KEYS.SIZE_FACTOR_KEY, None)
 
@@ -469,18 +489,11 @@ class RESOLVAEModel(PyroModule):
             )
 
             if self.semisupervised:
-                logits_input = (
-                    torch.stack(
-                        [
-                            torch.nn.functional.one_hot(y_i, self.n_labels)
-                            if y_i < self.n_labels
-                            else torch.zeros(self.n_labels).to(x.device)
-                            for y_i in y
-                        ]
-                    )
-                    .to(x.device)
-                    .float()
-                )
+                # One-hot of the label; the unlabeled category (``n_labels``) gets all zeros.
+                is_labeled = y < self.n_labels
+                logits_input = torch.nn.functional.one_hot(
+                    y.clamp(max=self.n_labels - 1), self.n_labels
+                ).float() * is_labeled.unsqueeze(-1)
                 u_prior_logits = u_prior_logits + 10 * logits_input
                 u_prior_means = u_prior_means.expand(x.shape[0], -1, -1)
                 u_prior_scales = u_prior_scales.expand(x.shape[0], -1, -1)
@@ -525,90 +538,96 @@ class RESOLVAEModel(PyroModule):
             # Set model to eval mode. Best estimate of neighbor cells.
             # Autoencoder for all neighboring cells. Autoencoder is learned above.
 
-            # sample from prior for neighboring cells (mode collapse when gradient used)
-            with torch.no_grad():
-                if cat_covs is not None:
-                    categorical_input = [
-                        i.repeat_interleave(self.n_neighbors).unsqueeze(1)
-                        for i in torch.split(cat_covs, 1, dim=1)
-                    ]
-                else:
-                    categorical_input = ()
-                if cat_covs is not None and self.encode_covariates:
-                    categorical_encoder = categorical_input
-                else:
-                    categorical_encoder = ()
-
-                qz_m_n, qz_v_n, _ = self.z_encoder(
-                    torch.reshape(
-                        torch.log1p(x_n / torch.mean(x_n, dim=1, keepdim=True)),
-                        (x.shape[0] * self.n_neighbors, x.shape[1]),
-                    ),
-                    batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
-                    *categorical_encoder,
-                )
-                if z.ndim == 2:
-                    zn = Normal(
-                        qz_m_n.reshape(x.shape[0], self.n_neighbors, self.n_latent),
-                        torch.sqrt(qz_v_n.reshape(x.shape[0], self.n_neighbors, self.n_latent)),
-                    ).sample()
-                    if self.size_scaling:
-                        library_n = torch.log(
-                            self.scale_encoder(
-                                qz_m_n,
-                                batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
-                            )[1]
-                            * size_factor.repeat_interleave(self.n_neighbors).unsqueeze(1)
-                        )
+            if x_n is None:
+                # Neighbors were not loaded (see ``RESOLVAE.skip_neighbors``): the counts
+                # diffusing in from them are left out, which is exact when the diffusion
+                # proportion is conditioned to zero, as in ``model_corrected``. The model is
+                # also traced unconditioned here, only to discover its sample sites.
+                px_rate_sum = true_mixture_proportion * px_rate
+            else:
+                # sample from prior for neighboring cells (mode collapse when gradient used)
+                with torch.no_grad():
+                    if cat_covs is not None:
+                        categorical_input = [
+                            i.repeat_interleave(self.n_neighbors).unsqueeze(1)
+                            for i in torch.split(cat_covs, 1, dim=1)
+                        ]
                     else:
-                        library_n = library.repeat_interleave(self.n_neighbors).unsqueeze(1)
-                    _, _, px_rate_n, _ = self.decoder(
-                        self.dispersion,
-                        zn.reshape([x.shape[0] * self.n_neighbors, self.n_latent]),
-                        library_n,
-                        batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
-                        *categorical_input,
-                    )
-                    px_rate_n = px_rate_n.reshape([x.shape[0], self.n_neighbors, self.n_input])
-                else:
-                    zn = Normal(
-                        qz_m_n.reshape(x.shape[0], self.n_neighbors, self.n_latent),
-                        torch.sqrt(qz_v_n.reshape(x.shape[0], self.n_neighbors, self.n_latent)),
-                    ).sample([z.shape[0]])
-                    if self.size_scaling:
-                        library_n = torch.log(
-                            self.scale_encoder(
-                                qz_m_n,
-                                batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
-                            )[1]
-                            * size_factor.repeat_interleave(self.n_neighbors).unsqueeze(1)
-                        )
+                        categorical_input = ()
+                    if cat_covs is not None and self.encode_covariates:
+                        categorical_encoder = categorical_input
                     else:
-                        library_n = library.repeat_interleave(self.n_neighbors).unsqueeze(1)
-                    _, _, px_rate_n, _ = self.decoder(
-                        self.dispersion,
-                        zn.reshape([z.shape[0], x.shape[0] * self.n_neighbors, self.n_latent]),
-                        library_n,
+                        categorical_encoder = ()
+
+                    qz_m_n, qz_v_n, _ = self.z_encoder(
+                        torch.reshape(
+                            torch.log1p(x_n / torch.mean(x_n, dim=1, keepdim=True)),
+                            (x.shape[0] * self.n_neighbors, x.shape[1]),
+                        ),
                         batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
-                        *categorical_input,
+                        *categorical_encoder,
                     )
-                    px_rate_n = px_rate_n.reshape(
-                        [z.shape[0], x.shape[0], self.n_neighbors, self.n_input]
-                    )
+                    if z.ndim == 2:
+                        zn = Normal(
+                            qz_m_n.reshape(x.shape[0], self.n_neighbors, self.n_latent),
+                            torch.sqrt(
+                                qz_v_n.reshape(x.shape[0], self.n_neighbors, self.n_latent)
+                            ),
+                        ).sample()
+                        if self.size_scaling:
+                            library_n = torch.log(
+                                self.scale_encoder(
+                                    qz_m_n,
+                                    batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
+                                )[1]
+                                * size_factor.repeat_interleave(self.n_neighbors).unsqueeze(1)
+                            )
+                        else:
+                            library_n = library.repeat_interleave(self.n_neighbors).unsqueeze(1)
+                        _, _, px_rate_n, _ = self.decoder(
+                            self.dispersion,
+                            zn.reshape([x.shape[0] * self.n_neighbors, self.n_latent]),
+                            library_n,
+                            batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
+                            *categorical_input,
+                        )
+                        px_rate_n = px_rate_n.reshape([x.shape[0], self.n_neighbors, self.n_input])
+                    else:
+                        zn = Normal(
+                            qz_m_n.reshape(x.shape[0], self.n_neighbors, self.n_latent),
+                            torch.sqrt(
+                                qz_v_n.reshape(x.shape[0], self.n_neighbors, self.n_latent)
+                            ),
+                        ).sample([z.shape[0]])
+                        if self.size_scaling:
+                            library_n = torch.log(
+                                self.scale_encoder(
+                                    qz_m_n,
+                                    batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
+                                )[1]
+                                * size_factor.repeat_interleave(self.n_neighbors).unsqueeze(1)
+                            )
+                        else:
+                            library_n = library.repeat_interleave(self.n_neighbors).unsqueeze(1)
+                        _, _, px_rate_n, _ = self.decoder(
+                            self.dispersion,
+                            zn.reshape([z.shape[0], x.shape[0] * self.n_neighbors, self.n_latent]),
+                            library_n,
+                            batch_index.repeat_interleave(self.n_neighbors).unsqueeze(1),
+                            *categorical_input,
+                        )
+                        px_rate_n = px_rate_n.reshape(
+                            [z.shape[0], x.shape[0], self.n_neighbors, self.n_input]
+                        )
 
-                px_rate_n = pyro.deterministic("px_rate_n", px_rate_n, event_dim=2)
+                    px_rate_n = pyro.deterministic("px_rate_n", px_rate_n, event_dim=2)
 
-            # Collecting all means. Sample by v from neighboring cells.
-            px_rate_sum = torch.sum(
-                torch.cat(
-                    [
-                        (true_mixture_proportion * px_rate).unsqueeze(-2),
-                        v * px_rate_n,
-                    ],
-                    dim=-2,
-                ),
-                dim=-2,
-            )
+                # Collecting all means. Sample by v from neighboring cells: the weighted sum
+                # over neighbors is a (batched) matrix product, which avoids materializing
+                # the ``n_neighbors + 1`` stacked rate tensors.
+                px_rate_sum = true_mixture_proportion * px_rate + torch.matmul(
+                    v.transpose(-1, -2), px_rate_n
+                ).squeeze(-2)
             if self.gene_likelihood == "poisson":
                 mean_nb = Delta(px_rate_sum, event_dim=1).rsample()
             else:
@@ -916,9 +935,14 @@ class RESOLVAEGuide(PyroModule):
         self.n_input = n_input
         self.n_obs = n_obs
         self.n_neighbors = n_neighbors
-        self.median_distance = median_distance
-        self.downsample_counts_mean = downsample_counts_mean
-        self.downsample_counts_std = downsample_counts_std
+        # median_distance/downsample_counts_* are computed from the data with np.median/np.std
+        # (numpy.float64, not a plain float); casting keeps arithmetic with float32 tensors from
+        # upcasting to float64, which torch's mps backend cannot move to the device.
+        self.median_distance = float(median_distance)
+        self.downsample_counts_mean = (
+            None if downsample_counts_mean is None else float(downsample_counts_mean)
+        )
+        self.downsample_counts_std = float(downsample_counts_std)
 
         if self.dispersion == "gene":
             init_px_r = torch.full([n_input], 0.01)
@@ -1361,6 +1385,25 @@ class RESOLVAE(PyroBaseModuleClass):
     def clear_neighbor_expression_cache(self) -> None:
         """Drop the ResolVI model-side neighbor expression cache."""
         self._model.clear_neighbor_expression_cache()
+
+    @contextmanager
+    def skip_neighbors(self):
+        """Context manager under which minibatches are built without neighbor expression.
+
+        Fetching and densifying the expression of all ``batch_size * n_neighbors`` neighbors,
+        then encoding and decoding them, dominates the cost of a forward pass. Use this
+        around code that only evaluates quantities that do not depend on the neighbors
+        (e.g. :meth:`model_corrected`, where no counts diffuse in from them). Inside this
+        context the model leaves out the counts diffusing in from the neighbors, so sites
+        that depend on them (``px_rate_n``, ``mean_poisson`` of the full model) are not
+        valid.
+        """
+        previous = self._model._load_neighbors
+        self._model._load_neighbors = False
+        try:
+            yield
+        finally:
+            self._model._load_neighbors = previous
 
     @property
     def model(self):

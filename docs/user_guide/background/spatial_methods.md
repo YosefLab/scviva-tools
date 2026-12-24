@@ -5,11 +5,11 @@
 Spatial transcriptomics (ST) measures gene expression while preserving the spatial position of
 cells or spots within the tissue. Key platforms include:
 
-| Platform | Resolution | Typical use case |
-|----------|-----------|-----------------|
-| Visium (10x) | Multi-cell spots (~55 µm) | Whole-tissue profiling |
-| Xenium / MERSCOPE | Single-cell resolved | High-plex FISH |
-| Slide-seq | Near single-cell | Broad coverage |
+| Platform          | Resolution                | Typical use case       |
+| ----------------- | ------------------------- | ---------------------- |
+| Visium (10x)      | Multi-cell spots (~55 µm) | Whole-tissue profiling |
+| Xenium / MERSCOPE | Single-cell resolved      | High-plex FISH         |
+| Slide-seq         | Near single-cell          | Broad coverage         |
 
 ## Key challenges
 

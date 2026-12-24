@@ -10,4 +10,9 @@ gimvi_tutorial
 stereoscope_heart_LV_tutorial
 cell2location_lymph_node_spatial_tutorial
 tangram_scvi_tools
+DiagVI_spatial_transcriptomics
+DiagVI_spatial_proteomics
+Visium_colon_Harreman_pipeline
+Vision_tutorial
+preprocessing
 ```

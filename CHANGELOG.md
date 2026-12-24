@@ -9,166 +9,415 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added `scviva.dataloaders.GraphDataLoader` and `GraphDataSplitter` for graph-aware
-  spatial mini-batches backed by scvi-tools `AnnDataLoader`/`DataSplitter`
-- **Tangram** model for mapping single-cell RNA-seq data to spatial transcriptomics
-  (`scviva.external.Tangram`). Torch reimplementation of the Tangram algorithm
-  supporting both "cells" and "constrained" modes for cell-to-spot mapping
+- `scviva.dataloaders.GraphDataLoader` and `GraphDataSplitter`: graph-aware spatial
+  mini-batches (PyG `Data` objects with `edge_index` and distance `edge_attr`) backed by the
+  scvi-tools `AnnDataLoader`/`DataSplitter`.
+- resolVI: `train(cache_neighbor_expression=..., neighbor_expression_cache_max_bytes=...)`, a
+  guarded dense expression cache on the device from which the module gathers the neighbor
+  expression, instead of a per-batch read of the neighbors. `"auto"` (default) enables it for
+  graph dataloading when the estimated cache size is below the limit.
+- **Harreman: DestVI posterior draws for cell type-aware communication.**
+  {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
+  attributed to each cell type: a multinomial split of the observed counts with the
+  probabilities whose mean {meth}`~scviva.model.DestVI.get_expression_for_ct` returns, and,
+  with `sample_latent=True` (models with `n_latent_amortization`), the spot latent drawn from
+  its posterior. `scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` builds the
+  deconvolved AnnData (one observation per cell type and spot above a proportion threshold,
+  0.05 by default) straight from a DestVI model, with the posterior mean in `X` and integer
+  posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
+  tests every draw with the same permutations and combines them with Rubin's rules (or as an
+  exact permutation test of the draw-averaged score).
+- `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
+  observations of the same spot.
 
 ### Changed
 
-- **Package renamed** from `spatialvi-tools` to `scviva-tools` on PyPI; the importable
-  module name (`import spatialvi`) is unchanged
-- All documentation, GitHub workflow references, and install-hint strings updated to
-  `scviva-tools` (e.g. `pip install "scviva-tools[spatial]"`)
-- `ResolVI` now defaults to `GraphDataSplitter`; graph training can use a guarded
-  model-side neighbor expression cache and omit per-batch `x_n` transfers when enabled
-- `SCVIVA` now defaults to `GraphDataSplitter` for training, using registered
-  `niche_indexes`/`niche_distances` graph fields while omitting raw neighbor expression prefetch
-- Updated graph dataloader design, implementation plan, and AI handoff docs from
-  upstream `scvi-tools` paths to this `scviva-tools` project layout
+- `ResolVI` and `SCVIVA` now train with `GraphDataSplitter` by default. `SCVIVA` uses the
+  registered `niche_indexes`/`niche_distances` graph fields and does not prefetch the raw
+  neighbor expression.
+- Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
+  connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
+  The search on the observations spent the slots on the observations of the same spot (identical
+  coordinates): on the Visium colon data each observation reached 2.7 neighbouring spots instead
+  of 5, and 351 of 7,356 none. Results on deconvolved data change.
+- scVIVA: {meth}`~scviva.model.SCVIVA.preprocessing_anndata` computes the per-cell-type niche
+  embeddings (`niche_activation`) as one sparse product, and the niche composition and niche
+  indexes without per-cell loops (100k cells: 6.8 s -> 0.09 s for the embeddings). Results are
+  unchanged.
+- scVIVA niche differential expression samples the posterior of each population (a group, its
+  neighbors) once per group instead of once per comparison it enters.
+- resolVI: without `rapids_singlecell`, the spatial neighbors are computed by an exact
+  scikit-learn search on the coordinates instead of `scanpy.pp.neighbors` (50k cells:
+  21 s -> 0.1 s). On large datasets scanpy's search was approximate, so a few neighbors can
+  change. Neighbors cached in `adata.obsm` are not recomputed.
+- resolVI: the latent, normalized expression (with and without importance weighting),
+  `predict` and `get_neighbor_abundance` no longer fetch, densify and encode the expression of
+  every cell's spatial neighbors, which they do not use. The diffusion from the neighbors is
+  computed as one batched matrix product.
+- scVIVA and resolVI build the label one-hot of the semi-supervised mixture prior in one
+  operation instead of a per-cell loop with a GPU sync per cell.
+- DiagVI: guidance graphs no longer store an identity feature matrix (`graph.x` is `None`; the
+  graph encoder never read it), which was quadratic in the number of features (1.9 GB at 22k).
+  `get_latent_representation` and `predict_celltype` no longer run the graph encoder per
+  minibatch, and deterministic `get_imputed_values` runs it once.
+- The upstream regression tests (`tests/regression/test_*_upstream.py`) skip when scvi-tools no
+  longer ships the model they compare against (the spatial models leave scvi-tools in 1.6)
+  instead of failing with an `ImportError`.
+- CI and the Read the Docs build install `torch<2.16` (`.github/constraints-ci.txt`, through
+  `UV_CONSTRAINT`/`PIP_CONSTRAINT`), so they test a torch that pyro supports. The package itself
+  does not pin torch. To be dropped, with the shim below, once a pyro release supports torch 2.16.
 
 ### Fixed
 
-- `GraphDataSplitter` no longer leaks semisupervised kwargs (e.g. `n_samples_per_label`)
-  into `AnnDataLoader`, preventing `TypeError` in semisupervised ResolVI workflows;
-  label-resampling is now applied at index level before constructing `GraphDataLoader`
+- `GraphDataSplitter` no longer passes semi-supervised kwargs (e.g. `n_samples_per_label`) on
+  to `AnnDataLoader`, which raised a `TypeError` in semi-supervised resolVI workflows; the label
+  resampling is applied to the indices before the `GraphDataLoader` is built.
+- **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
+  'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
+  import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor
+  scvi-tools uses pyro's JIT). This changes `torch.jit.script` for the whole process: calling it
+  returns the function uncompiled instead of raising.
+- **DiagVI: `predict_celltype` no longer predicts the unlabeled category** (`"unknown"`), which
+  is a sentinel, not a cell type. Its probability is 0 and the others are renormalized (port of
+  scverse/scvi-tools#3981).
+- **resolVI on Apple Silicon (MPS):** `median_distance`, `sparsity_diffusion`, the prior amounts
+  and `downsample_counts_mean`/`downsample_counts_std` are cast to Python floats. Computed from
+  the data with numpy, they were float64 and upcast the float32 tensors, which the MPS backend
+  cannot hold (port of scverse/scvi-tools#3981).
+- The parametric test of `compute_ct_cell_communication` with the default null (`fix_ct=None`)
+  assumed that the standardised values have mean 0 and variance 1 within each cell type. The
+  per-cell-type models do not give that (with `model="bernoulli"` the within-type means are about
+  -0.1 on Slide-seq), and the null mean of a score grows against its SD with the number of
+  graph edges: on Slide-seq lung (radius-100 graph) the z-test called 46% of the gene-pair tests
+  significant vs 10% for the permutation test. Z now uses the mean and variance of the
+  permutation null, computed from the within-type moments; the null means are stored in
+  `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
+  Recompute parametric cell-type-aware results.
+
+## [0.1.9] - 2026-12-08
+
+### Added
+
+- **DiagVI: LogitNorm classification loss.** `DIAGVI` (and `DIAGVAE`) take
+  `classification_loss` (`"logitnorm"`, the default, or `"ce"`), `logitnorm_tau` (default 0.1)
+  and `classifier_logits`. `"logitnorm"` is the loss of Wei et al. (ICML 2022,
+  [arXiv:2205.09310](https://arxiv.org/abs/2205.09310)) on the classifier logits. `"ce"` with
+  `classifier_logits=False` reproduces earlier results exactly (cross-entropy on softmax
+  probabilities); with `classifier_logits=True` it is plain cross-entropy on logits. The new
+  arguments are saved with the model.
+- **DiagVI: `get_latent_representation(give_mean=...)`** returns the posterior mean with
+  `True`; the default still draws one sample per cell (set `scvi.settings.seed` to reproduce it).
+- HarremanDB v2 (`HarremanDB/v2`): metabolite-transporter associations from genome-scale
+  metabolic models (RECON2, Human-GEM, Mouse-GEM), with the transport direction in
+  `Import_genes` and `Export_genes`.
+- Harreman `use_directionality=` (default `False`) in `HarremanAnalysis.setup`,
+  `extract_interaction_db` and `extract_transporter_info`: importer-importer and
+  exporter-exporter pairs are not tested.
+- Harreman `transporter_db=` and `heterodimer_info=` in the same functions: a DataFrame or CSV
+  path in the HarremanDB format (`Metabolite`, `Gene`, plus `Import_genes` / `Export_genes` for
+  `use_directionality=True`) used instead of the bundled HarremanDB. Nothing is downloaded,
+  `extracellular_only` does not apply, and no heterodimers are used unless `heterodimer_info` is
+  given.
+- {func}`scviva.tl.harreman.hs.compute_local_correlation` works over blocks of genes
+  (`chunk_memory_gb=4.0` by default, or `gene_chunk_size=`; `chunk_memory_gb=None` for one pass),
+  also in the permutation test. Results match to round-off.
+- {func}`scviva.tl.harreman.tl.compute_knn_graph` takes `algorithm=` (`"auto"`, `"ball_tree"`,
+  `"kd_tree"`, `"brute"`, `"pynndescent"`) and `n_jobs=`. `"auto"` uses exact brute force above 3
+  dimensions (177k cells, 50 PCs: 71 min -> 5 s); spatial graphs are unchanged.
+- `hs.group_modules_by_correlation` groups Hotspot modules into super-modules for
+  `calculate_super_module_scores`.
+- `umi_counts_obs_key` in `compute_cell_communication`, `compute_ct_cell_communication`,
+  `HarremanAnalysis.filter_genes` and `HarremanAnalysis.compute_cell_communication`, to use the
+  full library size. A `UserWarning` points to it when the library size covers only the
+  analysed genes.
+- `scviva.tl.vision.rank_genes_groups(log_transformed=...)` (default `True`).
+- `pl.harreman.plot_sig_mod_correlation` and `plot_sig_mod_enrichment` are exported.
+
+### Changed
+
+- **DiagVI: the default classification loss is now LogitNorm.** Pass
+  `classification_loss="ce"` to train as earlier releases did. Models saved before the option
+  existed load with `"ce"`.
+- Harreman is faster and uses less memory, with unchanged results (to round-off):
+    - cell-cell communication permutation tests (30k cells, CPU: 42 s -> 8 s);
+    - `compute_ct_cell_communication` works on each cell-type pair's block of the graph
+      (500k cells, 20 types: 4.7 h / 250 GB -> 19 min / 56 GB on CPU, 41 s on GPU);
+    - Hotspot centering and module / super-module scores (1M cells: 96 s -> 17 s; 952k-bead
+      Slide-seq pairwise correlation: 109 GB -> 32 GB);
+    - `compute_knn_graph` (1M cells: 23 s -> 16 s) and `HarremanAnalysis.setup` under pandas 3
+      (20-45 min -> 4 s).
+- VISION: `find_knn` searches up to 3 dimensions exactly, `VisionAnalysis.setup` searches
+  neighbors once, and signature scores are ranked with average ranks for ties before Geary's C,
+  as in R VISION.
+- `compute_knn_graph` uses the GPU (cuML) only with `algorithm="auto"`.
+- `HarremanAnalysis` methods forward `center_counts_for_np_test`, `check_analytic_null`,
+  `subset_gene_pairs` and the cell-type options; arguments a mode cannot use raise or warn.
+- `compute_interacting_cell_scores` and `compute_ct_interacting_cell_scores` default
+  `center_counts_for_np_test` to the value of the last cell-cell communication call.
+- `check_analytic_null=True` requires `test="both"`, `center_counts_for_np_test=True` and the
+  same layer for both tests, and raises a `ValueError` otherwise.
+- New warnings: `model="none"` on non-negative values, `filter_genes()` with no filter enabled,
+  `setup(spot_diameter=...)` (deprecated, no effect), `compute_local_autocorrelation(accelerator=...)`
+  (use `device`), and `ha.hs.integrate_vision_hotspot_results` (deprecated alias).
+- `get_ct_cell_communication_results` no longer takes `genes` and `cells` (both were ignored).
+- Unused outputs are no longer stored: `uns["cell_types"]` and the per-permutation
+  `perm_cs_a` / `perm_cs_b` scores.
+- The `vision` extra installs `ete3` on Python < 3.13 only.
+- The documentation is built with `scverse-doc` on Sphinx 9 with its sidebar layout (Getting
+  started, Guides, Reference, Project) and a new citation page, following
+  [scvi-tools#4091](https://github.com/scverse/scvi-tools/pull/4091). Colab, download and full
+  screen buttons and tutorial filters are kept; `[source]` links point to GitHub.
 
 ### Fixed
 
-- **Tangram**: Fixed tuple bug in `setup_mudata` that prevented var_names validation
-  from raising when sc and spatial modalities have mismatched genes
-- **Tangram**: Fixed `get_mapper_matrix` to correctly apply the learned filter when
-  `constrained=True`, ensuring downstream projection methods respect the target_count
-  constraint
+- **DiagVI: `predict_celltype` no longer applies a second softmax**, so `probabilities` and
+  `confidence` are the classifier's probabilities. `predictions` are unchanged.
+- The parametric test of `compute_ct_cell_communication` is calibrated: its variance, mean and
+  metabolite covariances are now exact (false-positive rate was 0.11-0.27, up to 0.5 for genes
+  absent from the receiver type). Recompute parametric cell-type-aware results.
+- Parametric `compute_interacting_cell_scores`: homomeric pairs (including complexes) had Z
+  near 0; they now use the per-cell second moment.
+- `compute_ct_interacting_cell_scores` no longer drops gene pairs that involve a complex.
+- `fix_gp=True` with the parametric test now raises (`"parametric"`) or warns (`"both"`).
+- With `test="both"`, the non-parametric scores were computed on the parametric layer when the
+  two layers differed.
+- `HarremanAnalysis(adata, model=resolvi_model)` ignored the denoised layer. It is now the
+  default layer of `compute_cell_communication`, and the parametric test on it raises (use
+  `test="non-parametric"`). Results with a resolVI model change.
+- `compute_gene_pairs`:
+    - replaces the gene pairs of an earlier call instead of keeping them;
+    - keeps the database gene order, so `uns["gene_pairs"]`, `uns["gene_pairs_per_metabolite"]`
+      and plot axes no longer change with `PYTHONHASHSEED` (statistics unchanged);
+    - no longer fails ("The truth value of an array ... is ambiguous") when heterodimer subunits
+      have different direction codes (SLC3A1/SLC7A9 for L-lysine and L-ornithine in HarremanDB v2
+      with `use_directionality=True`). A specific direction wins over import+export; import mixed
+      with export gives import+export.
+- Ligand-receptor results are grouped by CellChat pathway again (a pandas 3 copy-on-write no-op).
+- pandas 3: `compute_cell_communication(mode="cell_type")` with a `sample_key` no longer raises
+  a `KeyError`.
+- VISION Wilcoxon: scores and p-values were identical for all features of a group under
+  pandas 3, and scores are now the AUC in [0, 1], as in R VISION.
+- VISION `logfoldchanges` were `NaN` for signature scores, proteins and numeric `obs`; they
+  are now the difference of group means.
+- The `_UP` / `_DOWN` halves of signed signatures respect `min_signature_genes`, and a later
+  call with a lower threshold adds a missing half.
+- Hotspot no longer crashes or returns zeros on CPU when a sparse product exceeds 2**31 elements.
+- Non-parametric `compute_interacting_cell_scores` no longer runs out of GPU memory.
+- `compute_knn_graph`: cells at identical coordinates are neighbors, every cell gets exactly
+  `n_neighbors`, `sample_key=None` clears an old sample key, and weights are not rebuilt from a
+  distance graph it did not create.
+- Crashes in `compute_cell_communication(subset_gene_pairs=...)`,
+  `compute_ct_cell_communication` (cell-type pairs with different gene pairs),
+  `compute_interaction_module_correlation(only_sig_values=True)`, `check_analytic_null=True`,
+  interacting cell scores on deconvolved data or with a cell type in no pair, and
+  `plot_vision_de_results` / `plot_ct_interacting_cell_scores(deconv_adata=...)`.
+- Metabolite scores no longer mix gene pairs of different cell-type pairs when the `uns`
+  tables differ in order.
+- `read_h5ad` returns integer gene indices in the cell-type gene-pair tables.
+- Invalid options are checked before `adata` is modified.
+- Plots: `figsize` of the interacting-cell-score maps, colorbar labels of the clustered heatmaps,
+  separate `uns` keys for the two correlation methods, and no log2 warning in
+  `integrate_vision_hotspot_results`.
+- `SpatialStereoscope.from_rna_model` matches the reference `RNAStereoscope` parameters by gene
+  name, so spatial data with a subset of the reference genes, in any order, works (before: a
+  broadcasting error in `train()`, or silently mismatched genes). Genes absent from the
+  reference raise a `ValueError`. Pretrained scvi-hub references now work on spatial data that
+  lacks some of their genes.
+- `DestVI.from_rna_model` raises a `ValueError` unless the spatial data has the same genes, in
+  the same order, as the reference `CondSCVI` model (before, only the gene count was compared).
+  A subset is not accepted: the CondSCVI decoder normalizes over all of its genes.
+- `ResolVI.setup_anndata(..., prepare_data=True)` now stores each cell's true k nearest spatial
+  neighbors (`obsm["index_neighbor"]`, squared Euclidean `obsm["distance_neighbor"]`), without
+  the cell itself. Before, a sparse matrix power (`**`) gave neighbors of neighbors, and with
+  scanpy's approximate search or rapids-singlecell a cell could be its own neighbor (on a
+  117k-cell Xenium section, mean diffusion proportion 0.04 -> 0.38). Cached neighbors are
+  recomputed on the next `setup_anndata` call; retrain resolVI models fit with
+  `prepare_data=True`.
+- `pip install "scviva-tools[all]"` works on macOS and Windows again: the RAPIDS packages of the
+  `rapids`, `rapids-cuda12` and `rapids-cuda13` extras are installed only on Linux (before,
+  `cupy` failed to build on macOS).
+- `import scviva` loads the `data`, `external`, `model`, `module`, `train` and `utils`
+  subpackages, as `import scvi` does, so paths like `scviva.model.ResolVI` work without a
+  separate import (before: `AttributeError`).
 
-### Tests
+### Removed
 
-- All `model.train()` calls across the test suite reduced from `max_epochs=2` to
-  `max_epochs=1` to cut unnecessary wall-clock time
-- Removed spurious `accelerator="cpu"` from every test that does not explicitly verify
-  CPU inference; kept only in `test_*_get_latent_*_cpu` tests that exercise the
-  `backend="cpu"` inference path
-- Added graph dataloader unit tests and ResolVI graph integration tests under
-  `tests/dataloaders/` and `tests/model/`
-- Added SCVIVA graph dataloader integration tests covering the default splitter and niche graph
-  field forwarding
-- Expanded SCVIVA tests to cover save/load round-trip, downstream APIs
-  (`get_elbo`, `get_composition_error`, `get_niche_error`, `predict_neighborhood`,
-  `predict_niche_activation`), differential expression with `DifferentialExpressionResults`
-  and GPC result, scArches query workflows (fewer-features and same-features), and all
-  dispersion modes (`gene`, `gene-batch`, `gene-label`, `gene-cell`)
-- Expanded SCVIVA graph dataloader tests to cover graph train + downstream APIs, save/load,
-  differential expression, scArches query, and four `@pytest.mark.benchmark` tests
-  (speed comparison, ELBO comparison, ELBO decrease, latent shape)
-- Added AnnDataLoader-path legacy class `SCVIVALegacy` for SCVIVA benchmark comparisons,
-  mirroring the `ResolVILegacy` pattern in `test_resolvi_graph_dataloader.py`
-- Expanded DestVI tests to cover `both`/`latent` amortization modes, `get_proportions`
-  row-sum correctness, `get_gamma` shape, and `get_scale_for_ct` shape
-- Expanded GIMVI tests to cover save/load with prefix, `model_library_size=[True, True]`,
-  reinit-and-retrain, `get_imputed_values(normalized=False)`, and load-with-wrong-genes error
-- Added `tests/regression/test_graph_vs_ann_spatial_quality.py` with five
-  `@pytest.mark.benchmark` tests documenting practical GraphDataLoader advantages:
-  - **Edge features**: every `GraphDataLoader` batch is a PyG `Data` object with `edge_index`
-    and `edge_attr` (distance weights), enabling future GNN message-passing layers;
-    `AnnDataLoader` produces flat dicts with no graph structure
-  - **Biological conservation parity**: NMI, ARI, and silhouette (via `scib-metrics`) are
-    equal within tolerance across both paths on spatially structured synthetic data, confirming
-    graph dataloading does not degrade latent quality
-  - **Spatial neighborhood preservation (NNP)**: fraction of spatial k-NN that survive in latent
-    space is comparable across paths, establishing the honest baseline
-  - **Graph connectivity**: scib-metrics `graph_connectivity` by domain confirms both paths
-    meet the minimum connectivity floor required for downstream clustering/trajectory
-  - **Cache correctness**: `cache_neighbor_expression=True` populates a finite device-resident
-    tensor of shape `(n_obs, n_genes)`, eliminating per-batch AnnTorchDataset random-access reads
+- The `sparse` (pydata) dependency, used only for intermediate objects in the kNN graph code.
 
-### Notes
+## [0.1.8] - 2026-10-28
 
-- Tangram regression tests against scvi-tools upstream are not included because the
-  upstream implementation uses JAX/Flax while scviva-tools uses PyTorch, making
-  direct comparison tests impractical
+### Changed
+
+- Harreman and VISION accessor methods (`ha.hs`, `ha.vs`, `ha.tl`, `ha.pl`, `va.tl`) show the
+  real signature and docstring of the function they forward to, via the new
+  `scviva.tools._accessor.adata_delegate` helper. Calls are unchanged.
+- Accessor classes are public and exported: `scviva.tools.harreman.HarremanHotspotAccessor`,
+  `HarremanVisionAccessor`, `HarremanToolsAccessor`, `HarremanPlottingAccessor` and
+  `scviva.tools.vision.VisionToolsAccessor`.
+- `pooch` and `igraph` are imported lazily, so `import scviva` does not need them; the functions
+  that use them raise a clear `ModuleNotFoundError`. `igraph` moved to the `tutorials` extra.
+
+### Documentation
+
+- Installation page expanded as in scvi-tools: environments (conda, venv/uv), GPU notes, all
+  optional extras, Colab and Docker.
+- Tutorials have an "Open in Colab" button and one shared install cell that runs only in Colab
+  (via scvi-colab).
+- Tutorials no longer require `rapids_singlecell`; they fall back to scanpy when it or a GPU is
+  missing.
+- API pages list every public object, the accessor classes have their own section, and class
+  pages document every method (a new autosummary template).
+- Docstrings: missing arguments documented, `**kwargs` targets stated, stale parameter names and
+  RST lists fixed, missing references added, so the `-W` docs build stays clean. No behavior
+  change.
+
+### Fixed
+
+- {meth}`scviva.model.DestVI.from_rna_model` with a {class}`scvi.model.CondSCVI` trained with the
+  default `prior="normal"` raised a `KeyError` or `TypeError`. The VampPrior of
+  {class}`scviva.module.MRDeconv` is now built from buffers, so it follows the module to GPU/MPS.
+- `GIMVI.save(..., save_anndata=True, **anndata_write_kwargs)` passes the kwargs (e.g.
+  `compression="gzip"`) to `AnnData.write`; they were ignored.
+- `scviva.tools.vision.rank_genes_groups` raises a clear `ValueError` for the unported methods
+  (`"t-test"`, `"t-test_overestim_var"`, `"logreg"`); `method=None` selects `"wilcoxon"`.
+
+## [0.1.7] - 2026-09-10
+
+### Added
+
+- **Apple Silicon (MPS) support.** `resolve_device("auto")` can return `mps`, and Harreman /
+  Hotspot statistics use the new `stats_dtype(device)` (float32 on MPS, which has no float64;
+  float64 elsewhere). Lightning-trained models run on MPS with `accelerator="mps"`, or `"auto"`
+  with `SCVI_ALLOW_MPS_AUTO=1`. Training verified for ResolVI and SCVIVA; all 271 tests pass on
+  CPU and MPS.
+- MPS CI workflow (`test_mps.yaml`, `macos-14`) and a `test-metal` hatch environment, triggered
+  like the macOS and CUDA workflows.
+- **DiagVI** (`scviva.external.diagvi.DIAGVI`), migrated from scvi-tools: cross-modality
+  alignment of spatial transcriptomics and proteomics, with two tutorials. Its dependencies are
+  in the `spatial` extra.
+- Shared `CyclicMultiDataLoader` (`scviva.model.utils._dataloaders`) for GIMVI and DiagVI.
+- **VISION** (`scviva.tools.vision.VisionAnalysis`), ported from visionpy / R VISION
+  :cite:p:`DeTomaso19`: signature scores, Geary's C, differential expression, gene importance,
+  signature clustering and micro-clustering. With a tutorial, a DestVI tutorial section and a
+  model page.
+- **Harreman-VISION integration** (`HarremanAnalysis.vs`): VISION scores on the Harreman graph,
+  compared with Hotspot modules (`integrate_vision_hotspot_results`).
+- `scviva.plotting.vision`, split out of `scviva.plotting.harreman`.
+
+### Changed
+
+- DiagVI is built on `SpatialBaseModel` (`setup_spatialdata()`, RAPIDS backend).
+- Docs: the search panel is replaced by the logo; scaffolding updated to scverse cookiecutter
+  v0.8.
+- CI supports Python 3.14; CUDA workflows no longer cache pip installs.
+- Docs builds treat warnings as errors (Read the Docs and a CI `docs` job); heading anchors
+  enabled, the deprecated `logo_only` option removed, PyTorch intersphinx URL updated.
+
+### Fixed
+
+- **VISION, checked against R VISION:**
+    - protein one-vs-all results are stored (they were discarded);
+    - degenerate two-site contingency tables are not significant, as in R;
+    - gene importance uses covariance, as in R, instead of Pearson correlation;
+    - Wilcoxon continuity correction in one-vs-all tests, p-values clipped to 1;
+    - one joint BH-FDR over numeric and categorical meta-variable tests per group;
+    - signature clustering is a BIC-selected Gaussian mixture (as R's `Mclust` "EII");
+    - `sig_norm_method` is used for the Geary's C null signatures;
+    - micro-clustering `K` and `filter_threshold` defaults follow R;
+    - `pool_metadata` gives `0.0`, not `NaN`, for absent categories;
+    - dense signature scores were inflated by `sqrt(n_genes)`;
+    - a log-transformed `norm_data_key` is no longer transformed again;
+    - `device="cpu"` is deterministic, and clustering, K-means and the null are seeded
+      (`random_state=0`).
+- VISION: BH-FDR order, tie correction and NaN in `diffexp`; KNN self-loops; `use_raw` and
+  signature-splitting regressions.
+- VISION: identifier-like `obs` columns are no longer used as metadata (they crashed
+  differential expression); `uns["signature_varm_key"]` is restored after the null step; a graph
+  built elsewhere (e.g. by Harreman) is reused, not overwritten.
+- VISION: `import scviva` does not import scanpy; `ha.vs.compute_vision_signatures()` works
+  without arguments; `load_signatures(varm_key=..., use_raw=True)` writes to `raw.varm`; small
+  signature sets get aligned background labels.
+- VISION: constant numeric `obs` columns are skipped instead of raising `ZeroDivisionError`.
+- Harreman: `use_raw` crashes, a database key mismatch, and unseeded random generators.
+- DiagVI: reference-batch / library-size imputation, `mapping_df` collisions, and unlabeled
+  cells in the classifier loss.
+- ResolVI: dataset-dependent priors were numpy float64 and crashed on MPS; they are Python floats.
+- 31 Sphinx warnings (docs only): stale tutorial links, numpydoc lists, `np.array` type hints,
+  a missing BibTeX entry, non-existent classes in the API listing, an orphaned page, broken
+  scvi-tools links, and three missing model figures.
+
+### Removed
+
+- Dead VISION code: `diffexp._calc_frac()` and `_analysis._pearson_cols()`.
+
+## [0.1.6] - 2026-07-08
+
+### Fixed
+
+- Harreman under pandas 3 copy-on-write: `create_modules` and
+  `run_cell_communication_analysis` raised `underlying array is read-only`, and
+  `extract_lr_pairs` raised `Length of indexer and values mismatch`. They now work on copies.
+
+## [0.1.5] - 2026-07-06
+
+### Added
+
+- **Tangram** (`scviva.external.Tangram`), a PyTorch reimplementation with "cells" and
+  "constrained" modes.
+- **Harreman** (`scviva.tl.harreman`, `scviva.pl.harreman`) for cell-cell communication and
+  metabolic exchange, using DestVI, ResolVI and SCVIVA outputs.
+- `SpatialPredictiveMixin`, shared by ResolVI and SCVIVA (replaces `ResolVIPredictiveMixin`).
+- `scviva.tl` / `scviva.pl` aliases, as in scanpy.
+- CI job for slow integration tests.
+
+### Changed
+
+- Package renamed from `spatialvi-tools` to `scviva-tools` on PyPI (import name `scviva`).
+
+### Fixed
+
+- Tangram: gene-mismatch check in `setup_mudata`; `get_mapper_matrix` with `constrained=True`.
+- Harreman: import errors from the port, a broken plotting accessor and a constant typo.
 
 ## [0.1.3] - 2026-04-13
 
 ### Changed
 
-- **Dead code removal**: dropped MLflow settings (`mlflow_set_tracking_uri`, `mlflow_set_experiment`)
-  and all JAX/XLA environment-variable logic from `SpatialviConfig`; removed the now-unused
-  `import os` from `_settings.py`
-- **Removed** stale in-source development comments (Task 20/21 consolidation notes)
-- **Removed** `train/_config.py` dead re-export of scvi `TrainerConfig`/`TrainingPlanConfig`
-- **Removed** `SpatialBaseModel.plot_spatial_predictions()` trivial alias
-- **Simplified** lazy model map: `spatialvi.__init__` now delegates to `spatialvi.model`
-  instead of duplicating the same four-entry mapping
+- Dead code removed (MLflow/JAX settings, a stale re-export, an alias) and the lazy model map
+  simplified.
+- `SCVIVA` predictive methods share a decoder helper; some internal modules moved to `utils/`.
 
 ### Fixed
 
-- `scikit-learn>=1.4` added to core dependencies (was incorrectly listed only in test extras
-  despite being required by SCVIVA DE machinery and ResolVI `_prepare_data`)
-- Removed `anndata` and `scanpy` from test extras (both are already core dependencies)
-
-### Refactored
-
-- `SCVIVA.predict_neighborhood` and `predict_niche_activation` now share a private
-  `_run_spatial_decoder` helper, eliminating ~30 lines of duplicated boilerplate
-- `from scipy.sparse import csr_matrix` moved from module-level to a local import inside
-  the one function that uses it (`_pad_and_sort_query_anndata`)
-- `import anndata` replaced with `from anndata import AnnData, concat as anndata_concat`
-  to eliminate the redundant module-level alias
-- `src/spatialvi/module/_nichevae_components.py` moved to
-  `src/spatialvi/module/utils/_nichevae_components.py`
-- `src/spatialvi/model/_scviva_de/` moved to `src/spatialvi/model/utils/_scviva_de/`
-- `src/spatialvi/utils/_gimvi_utils.py` moved to `src/spatialvi/model/utils/_gimvi_utils.py`
-- `src/spatialvi/train/_gimvi_task.py` renamed to `src/spatialvi/train/_gimvi_trainingplans.py`
-  to match scvi-tools naming convention
-
-### Tests
-
-- Added 5 unit tests for `get_niche_indexes` (`tests/model/test_scviva_utils.py`)
+- `scikit-learn>=1.4` is a core dependency (needed at runtime); redundant test pins removed.
 
 ### Documentation
 
-- Added `docs/installation.md` and `docs/faq.md`
-- Added `docs/api/` with user and developer API reference stubs
-- Added `docs/developer/` with contributing-code and maintenance guides
-- Added `docs/user_guide/background/` (variational inference, DE, spatial methods)
-- Added `docs/user_guide/use_cases/` (saving/loading, training configuration, downstream analysis)
-- Updated `docs/index.md` and `docs/user_guide/index.md` toctrees
+- Installation guide, FAQ, API reference, developer guides and user-guide pages.
 
 ## [0.1.2] - 2026-04-12
 
 ### Fixed
 
-- `RNADeconv.__init__`: read `model_kwargs['ct_weight']` instead of the incorrect
-  `model_kwargs['ct_prop']`; the mismatched key caused a `KeyError` whenever
-  `ct_weight` was passed, making class-reweighted training unusable
-- `JVAE.generative`: replace `y.type.squeeze(-1)` with `y.squeeze(-1).long()` for the
-  gene-label dispersion branch; `y.type` is Python's built-in `type()` bound on the
-  tensor object, so any run with `dispersion='gene-label'` crashed before reaching
-  the `one_hot` encoding
-- Added regression tests for both fixes (all 78 tests pass)
+- `RNADeconv` read `ct_prop` instead of `ct_weight`, so passing `ct_weight` raised a `KeyError`.
+- `JVAE.generative` crashed with `dispersion="gene-label"` (`y.type` instead of `y`). Both with regression tests.
 
 ## [0.1.1] - 2026-04-12
 
 ### Added
 
-- **GIMVI** model for joint imputation of missing genes across paired scRNA-seq and
-  spatial transcriptomics data, based on :cite:p:`Lopez19`
-- **Stereoscope** model for probabilistic cell-type deconvolution of spatial
-  transcriptomics spots (`spatialvi.external.Stereoscope`)
+- **GIMVI** for imputing missing spatial genes from scRNA-seq :cite:p:`Lopez19`.
+- **Stereoscope** for cell-type deconvolution of spatial spots.
 - Tutorials: `gimvi_tutorial`, `stereoscope_heart_LV_tutorial`,
-  `cell2location_lymph_node_spatial_tutorial`, and `tangram_scvi_tools`
-- Regression test suites for GIMVI and Stereoscope (upstream parity tests)
+  `cell2location_lymph_node_spatial_tutorial` and `tangram_scvi_tools`.
+- Parity tests for GIMVI and Stereoscope.
 
 ## [0.1.0] - 2026-03-25
 
 ### Added
 
-- Initial package with DestVI, ResolVI, and scVIVA models
-- `SpatialBaseModel` shared base infrastructure
-- `SpatialNeighborhoodMixin` for neighbor graph computation (squidpy + RAPIDS backends)
-- `SpatialDeconvolutionMixin` for cell-type deconvolution
-- SpatialData integration via `setup_spatialdata()` and `from_spatialdata()`
-- squidpy neighbor computation backend
-- RAPIDS acceleration backend (`backend="rapids"`)
-- Custom AnnData fields: `SpatialCoordsField`, `NeighborhoodGraphField`
+- Initial package with DestVI, ResolVI and scVIVA models.
+- `SpatialBaseModel`, `SpatialNeighborhoodMixin` (squidpy and RAPIDS backends, `backend="rapids"`)
+  and `SpatialDeconvolutionMixin`.
+- SpatialData integration (`setup_spatialdata()`, `from_spatialdata()`).
+- AnnData fields `SpatialCoordsField` and `NeighborhoodGraphField`.

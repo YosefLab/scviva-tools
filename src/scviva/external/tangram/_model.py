@@ -29,18 +29,19 @@ class Tangram(SpatialBaseModel):
 
     Parameters
     ----------
-    mdata
-        MuData object that has been registered via :meth:`~scvi.external.Tangram.setup_mudata`.
+    sc_adata
+        MuData object that has been registered via :meth:`~scviva.external.Tangram.setup_mudata`.
+        Despite its name, this is the full MuData (scRNA and spatial modalities).
     constrained
         Whether to use the constrained version of Tangram instead of cells mode.
     target_count
         The number of cells to be filtered. Necessary when `constrained` is True.
     **model_kwargs
-        Keyword args for :class:`~scvi.external.tangram.TangramMapper`
+        Keyword args for :class:`~scviva.external.tangram.TangramMapper`
 
     Examples
     --------
-    >>> from scvi.external import Tangram
+    >>> from scviva.external import Tangram
     >>> ad_sc = anndata.read_h5ad(path_to_sc_anndata)
     >>> ad_sp = anndata.read_h5ad(path_to_sp_anndata)
     >>> markers = pd.read_csv(path_to_markers, index_col=0)  # genes to use for mapping
@@ -67,7 +68,7 @@ class Tangram(SpatialBaseModel):
     Notes
     -----
     See further usage examples in the following tutorials:
-    1. :doc:`/tutorials/notebooks/spatial/tangram_scvi_tools`
+    1. :doc:`/tutorials/tangram_scvi_tools`
     """
 
     def __init__(
@@ -110,11 +111,7 @@ class Tangram(SpatialBaseModel):
         -------
         Mapping matrix of shape (n_obs_sc, n_obs_sp)
         """
-        mapper = torch.softmax(self.module.mapper_unconstrained, dim=1)
-        if self.module.constrained:
-            filter = torch.sigmoid(self.module.filter_unconstrained)
-            mapper = mapper * filter
-        return mapper.detach().cpu().numpy()
+        return torch.softmax(self.module.mapper_unconstrained, dim=1).detach().cpu().numpy()
 
     @devices_dsp.dedent
     def train(
@@ -210,6 +207,8 @@ class Tangram(SpatialBaseModel):
             Key in spatial modality obs for density prior.
         modalities
             Mapping from `setup_mudata` param name to modality in mdata.
+        **kwargs
+            Keyword args for :meth:`~scvi.data.AnnDataManager.register_fields`.
         """
         setup_method_args = cls._get_setup_method_args(**locals())
 
@@ -249,8 +248,10 @@ class Tangram(SpatialBaseModel):
         sc_state = adata_manager.get_state_registry(TANGRAM_REGISTRY_KEYS.SC_KEY)
         sp_state = adata_manager.get_state_registry(TANGRAM_REGISTRY_KEYS.SP_KEY)
         # Need to access the underlying AnnData field to get these attributes
-        if not pd.Index(sc_state[fields.LayerField.COLUMN_NAMES_KEY]).equals(
-            pd.Index(sp_state[fields.LayerField.COLUMN_NAMES_KEY])
+        if not (
+            pd.Index(sc_state[fields.LayerField.COLUMN_NAMES_KEY]).equals(
+                sp_state[fields.LayerField.COLUMN_NAMES_KEY]
+            ),
         ):
             raise ValueError(
                 "The column names of the spatial and single-cell layers must be the same."

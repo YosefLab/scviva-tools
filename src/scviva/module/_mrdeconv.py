@@ -243,6 +243,21 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
             torch.nn.Linear(n_hidden, n_labels + self.add_celltypes),
         )
 
+    @property
+    def qz_prior(self) -> MixtureSameFamily:
+        """VampPrior mixture over the cell-type specific latent space.
+
+        Built from the registered buffers on every access, so it follows the module to the
+        device and dtype set by ``.to()``; a distribution stored at ``__init__`` would stay
+        on the CPU.
+        """
+        cats = Categorical(probs=self.mp_vprior)
+        normal_dists = Independent(
+            Normal(self.mean_vprior, torch.sqrt(self.var_vprior) + 1e-4),
+            reinterpreted_batch_ndims=1,
+        )
+        return MixtureSameFamily(cats, normal_dists)
+
     def _get_inference_input(self, tensors):
         x = tensors[REGISTRY_KEYS.X_KEY]
         x_smoothed = tensors.get("x_smoothed", None)
@@ -256,13 +271,14 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
         px_r = torch.exp(self.px_r)
         if self.augmentation and self.training:
             with torch.no_grad():
-                _cats = Categorical(probs=self.mp_vprior)
-                _normal = Independent(
-                    Normal(self.mean_vprior, torch.sqrt(self.var_vprior) + 1e-4),
-                    reinterpreted_batch_ndims=1,
+                qz_prior = MixtureSameFamily(
+                    Categorical(probs=self.mp_vprior),
+                    Independent(
+                        Normal(self.mean_vprior, torch.sqrt(self.var_vprior) + 1e-4),
+                        reinterpreted_batch_ndims=1,
+                    ),
                 )
-                _qz_prior = MixtureSameFamily(_cats, _normal)
-                prior_sampled = _qz_prior.sample([n_samples, m]).reshape(
+                prior_sampled = qz_prior.sample([n_samples, m]).reshape(
                     n_samples, -1, self.n_latent
                 )
                 enum_label = (
@@ -519,7 +535,10 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
             n_samples = self.n_samples_augmentation + 1
         m = x_augmented.shape[1]
 
-        if self.augmentation:
+        # Augmentation tensors (prior_sampled, ratio_augmentation, ratios_ct_augmentation) are
+        # only produced during training (see `_get_inference_input`, gated on `self.training`).
+        # During validation they are `None`, so fall back to the static (non-augmented) prior.
+        if self.augmentation and self.training:
             prior_sampled = inference_outputs["prior_sampled"].reshape(
                 n_samples, 1, x_augmented.shape[1], self.n_labels, self.n_latent
             )
@@ -563,7 +582,7 @@ class MRDeconv(EmbeddingModuleMixin, BaseModuleClass):
         # beta loss
         glo_neg_log_likelihood_prior = -beta_reg * Normal(mean, scale).log_prob(self.beta).sum()
         loss_augmentation = torch.tensor(0.0, device=x_augmented.device)
-        if self.augmentation:
+        if self.augmentation and self.training:
             expected_proportions = torch.cat(
                 [
                     ratios_ct_augmentation,

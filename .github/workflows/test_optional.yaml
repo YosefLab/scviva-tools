@@ -1,0 +1,76 @@
+name: Test (optional)
+
+on:
+  pull_request:
+    branches: [main, "[0-9]+.[0-9]+.x"]
+    types: [labeled, synchronize, opened]
+  schedule:
+    - cron: "0 10 * * *" # runs at 10:00 UTC (03:00 PST) every day
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_CONSTRAINT: .github/constraints-ci.txt # CI-only torch<2.16 pin until pyro supports torch 2.16
+  HATCH_ENV: hatch-test.py3.13
+
+jobs:
+  test:
+    # if PR has label "optional tests" or "all tests" or if scheduled or manually triggered
+    if: >-
+      (
+        contains(github.event.pull_request.labels.*.name, 'optional tests') ||
+        contains(github.event.pull_request.labels.*.name, 'all tests') ||
+        (contains(github.event_name, 'schedule') && github.repository == 'YosefLab/scviva-tools') ||
+        contains(github.event_name, 'workflow_dispatch')
+      )
+
+    name: optional
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        shell: bash -e {0} # -e to fail on error
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Create hatch environment
+        run: uvx hatch env create $HATCH_ENV
+
+      - name: List all installed package versions
+        run: uvx hatch run $HATCH_ENV:uv pip list
+
+      - name: Run tests using hatch
+        env:
+          MPLBACKEND: agg
+          PLATFORM: ubuntu-latest
+          DISPLAY: :42
+          COLUMNS: 120
+        run: uvx hatch run $HATCH_ENV:run-cov -v --color=yes --optional
+
+      - name: Generate coverage report
+        run: |
+          test -f .coverage || uvx hatch run $HATCH_ENV:cov-combine
+          uvx hatch run $HATCH_ENV:cov-report   # report visibly
+          uvx hatch run $HATCH_ENV:coverage xml # create report for upload
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: optional

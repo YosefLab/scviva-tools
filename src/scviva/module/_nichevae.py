@@ -52,6 +52,9 @@ class nicheVAE(VAE):
     ----------
     n_input
         Number of input features.
+    n_output_niche
+        Dimensionality of the niche state (per cell type) predicted by the niche state
+        decoder (:class:`~scviva.module.NicheDecoder`).
     n_batch
         Number of batches. If ``0``, no batch correction is performed.
     n_labels
@@ -105,6 +108,7 @@ class nicheVAE(VAE):
 
         * ``"poisson"``: :class:`~torch.distributions.Poisson`.
         * ``"gaussian"``: :class:`~torch.distributions.Normal`.
+
         Default is ``"gaussian"`` and Poisson should be used if the niche state is count data.
     cell_rec_weight
         Weight of the cell reconstruction loss.
@@ -179,6 +183,10 @@ class nicheVAE(VAE):
     batch_embedding_kwargs
         Keyword arguments passed into :class:`~scvi.nn.Embedding` if ``batch_representation`` is
         set to ``"embedding"``.
+    extra_encoder_kwargs
+        Additional keyword arguments passed into :class:`~scvi.nn.Encoder`.
+    **vae_kwargs
+        Keyword args for :class:`~scvi.module.VAE`.
 
     Notes
     -----
@@ -275,12 +283,8 @@ class nicheVAE(VAE):
         self.semisupervised = semisupervised
         self.use_graph_encoder = use_graph_encoder
 
-        self.batch_representation = batch_representation
         if self.batch_representation == "embedding":
-            self.init_embedding(REGISTRY_KEYS.BATCH_KEY, n_batch, **(batch_embedding_kwargs or {}))
             batch_dim = self.get_embedding(REGISTRY_KEYS.BATCH_KEY).embedding_dim
-        elif self.batch_representation != "one-hot":
-            raise ValueError("`batch_representation` must be one of 'one-hot', 'embedding'.")
 
         use_batch_norm_encoder = use_batch_norm == "encoder" or use_batch_norm == "both"
         use_batch_norm_decoder = use_batch_norm == "decoder" or use_batch_norm == "both"
@@ -389,6 +393,7 @@ class nicheVAE(VAE):
         inputs["x_n"] = tensors.get("x_n", None)
         inputs["y_n"] = tensors.get("y_n", None)
         from scviva._constants import SCVIVA_REGISTRY_KEYS
+
         inputs["ind_neighbors"] = tensors.get(SCVIVA_REGISTRY_KEYS.NICHE_INDEXES_KEY, None)
         inputs["z1_n"] = tensors.get("z1_n", None)
         inputs["edge_index"] = tensors.get("edge_index", None)
@@ -451,9 +456,9 @@ class nicheVAE(VAE):
             z = outputs["qz"].loc  # [n_obs, n_latent]
             z_edges = z[center_idx]  # [n_edges, n_latent]
             z_n_edges = z_n_flat[neighbor_slot]  # [n_edges, n_latent]
-            attn_scores = self.spatial_attn(
-                torch.cat([z_edges, z_n_edges], dim=-1)
-            ).squeeze(-1)  # [n_edges]
+            attn_scores = self.spatial_attn(torch.cat([z_edges, z_n_edges], dim=-1)).squeeze(
+                -1
+            )  # [n_edges]
             if edge_attr is not None:
                 edge_attr = edge_attr.to(attn_scores.device)
                 edge_distance = edge_attr if edge_attr.ndim == 1 else edge_attr[:, 0]
@@ -469,13 +474,9 @@ class nicheVAE(VAE):
                 0, center_idx, attn_scores, reduce="amax", include_self=True
             )
             exp_scores = torch.exp(attn_scores - max_scores[center_idx])
-            denom = torch.zeros(
-                n_obs, dtype=attn_scores.dtype, device=attn_scores.device
-            )
+            denom = torch.zeros(n_obs, dtype=attn_scores.dtype, device=attn_scores.device)
             denom.scatter_add_(0, center_idx, exp_scores)
-            attn_w = exp_scores / denom[center_idx].clamp_min(
-                torch.finfo(attn_scores.dtype).tiny
-            )
+            attn_w = exp_scores / denom[center_idx].clamp_min(torch.finfo(attn_scores.dtype).tiny)
 
             z_spatial = torch.zeros(
                 n_obs, self.n_latent, dtype=z_n_edges.dtype, device=z_n_edges.device
@@ -530,7 +531,43 @@ class nicheVAE(VAE):
         transform_batch: torch.Tensor | None = None,
         z_spatial: torch.Tensor | None = None,
     ) -> dict[str, Distribution | None]:
-        """Run the generative process."""
+        """Run the generative process.
+
+        Parameters
+        ----------
+        z
+            Latent values with shape ``(n_cells, n_latent)`` (or with a leading sample
+            dimension).
+        library
+            Log library size of each cell. Used as the size factor unless
+            ``use_size_factor_key=True``.
+        batch_index
+            Batch index of each cell, with shape ``(n_cells, 1)``.
+        cont_covs
+            Continuous covariates, concatenated to ``z`` as decoder input. ``None`` if no
+            continuous covariates are registered.
+        cat_covs
+            Categorical covariates, with one column per covariate, passed to the decoders.
+            ``None`` if no categorical covariates are registered.
+        size_factor
+            Log size factor of each cell. Only used when ``use_size_factor_key=True``;
+            otherwise ``library`` is used.
+        y
+            Label of each cell, with shape ``(n_cells, 1)``. Passed to the expression decoder,
+            used to select the dispersion when ``dispersion="gene-label"`` and, for a
+            semi-supervised mixture prior, to bias the prior mixture weights toward the
+            cell's label.
+        transform_batch
+            If not ``None``, replace the batch index of every cell with this value before
+            decoding.
+
+        Returns
+        -------
+        Dictionary with the expression likelihood (``px``), the library-size prior (``pl``,
+        ``None`` when ``use_observed_lib_size=True``), the latent prior (``pz``), the niche
+        state mean and variance, the niche state likelihood and the niche composition
+        :class:`~torch.distributions.Dirichlet` distribution.
+        """
         from scvi.distributions import (
             NegativeBinomial,
             Poisson,
@@ -617,18 +654,12 @@ class nicheVAE(VAE):
             u_prior_scales = torch.exp(self.prior_log_scales) + 1e-4
 
             if self.semisupervised:
-                logits_input = (
-                    torch.stack(
-                        [
-                            torch.nn.functional.one_hot(y_i, self.n_labels)
-                            if y_i < self.n_labels
-                            else torch.zeros(self.n_labels)
-                            for y_i in y.ravel()
-                        ]
-                    )
-                    .to(z.device)
-                    .float()
-                )
+                # One-hot of the label; the unlabeled category (``n_labels``) gets all zeros.
+                y_flat = y.ravel().long()
+                is_labeled = y_flat < self.n_labels
+                logits_input = one_hot(
+                    y_flat.clamp(max=self.n_labels - 1), self.n_labels
+                ).float() * is_labeled.unsqueeze(-1).to(z.device)
                 u_prior_logits = u_prior_logits + 10 * logits_input
                 u_prior_means = u_prior_means.expand(y.shape[0], -1, -1)
                 u_prior_scales = u_prior_scales.expand(y.shape[0], -1, -1)
@@ -685,7 +716,36 @@ class nicheVAE(VAE):
         epsilon: float = 1e-6,
         n_samples_mixture: int = 10,
     ) -> NicheLossOutput:
-        """Compute the loss."""
+        """Compute the loss.
+
+        Parameters
+        ----------
+        tensors
+            Dictionary of minibatch tensors; uses the registered counts, labels (if
+            semi-supervised), niche composition and per-cell-type niche embeddings.
+        inference_outputs
+            Output of :meth:`inference`.
+        generative_outputs
+            Output of :meth:`generative`.
+        kl_weight
+            Weight of the KL divergence on ``z`` (used for KL warmup). The library-size KL
+            term is not scaled by it.
+        classification_ratio
+            Weight of the cell-type classification loss added to the per-cell reconstruction
+            loss. Only used when the model is semi-supervised.
+        epsilon
+            Pseudocount added to the observed niche composition before renormalizing it, so
+            that its Dirichlet log-likelihood is finite.
+        n_samples_mixture
+            Number of posterior samples used for the Monte Carlo estimate of the KL divergence
+            on ``z`` when a mixture prior is used (``prior_mixture=True``).
+
+        Returns
+        -------
+        ``NicheLossOutput`` with the total loss and its
+        expression, niche state, niche composition, KL and (if semi-supervised)
+        classification components.
+        """
         from torch.distributions import kl_divergence
 
         x = tensors[REGISTRY_KEYS.X_KEY]

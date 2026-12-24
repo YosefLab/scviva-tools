@@ -20,6 +20,7 @@ from scvi.utils._docstrings import devices_dsp
 
 from scviva.model.base import SpatialBaseModel, SpatialDeconvolutionMixin
 from scviva.module._mrdeconv import MRDeconv
+from scviva.utils._genes import match_reference_genes
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,6 +29,27 @@ if TYPE_CHECKING:
     from scvi.model import CondSCVI
 
 logger = logging.getLogger(__name__)
+
+
+def _multinomial_split(counts: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
+    """Split ``counts`` (m, g) among categories with ``probs`` (m, k, g), summing to 1 over k.
+
+    One multinomial draw per entry, as a sequence of binomials (torch's ``Multinomial`` takes a
+    single total count).
+    """
+    out = torch.zeros(probs.shape, dtype=counts.dtype, device=counts.device)
+    remaining = counts.clone()
+    mass = torch.ones_like(counts)
+    for k in range(probs.shape[1] - 1):
+        p = torch.where(mass > 0, probs[:, k] / mass.clamp_min(1e-30), torch.zeros_like(mass))
+        draw = torch.distributions.Binomial(
+            total_count=remaining, probs=p.clamp(0.0, 1.0)
+        ).sample()
+        out[:, k] = draw
+        remaining = remaining - draw
+        mass = mass - probs[:, k]
+    out[:, -1] = remaining
+    return out
 
 
 class DestVI(
@@ -52,12 +74,16 @@ class DestVI(
         state_dict from the px_decoder of the CondSCVI model
     px_r
         parameters for the px_r tensor in the CondSCVI model
+    per_ct_bias
+        estimates of per cell-type expression bias in the CondSCVI model
     n_hidden
         Number of nodes per hidden layer.
     n_latent
         Dimensionality of the latent space.
     n_layers
         Number of hidden layers used for encoder and decoder NNs.
+    dropout_decoder
+        Dropout rate for the decoder neural network (same dropout as in CondSCVI decoder).
     **module_kwargs
         Keyword args for :class:`~scviva.module.MRDeconv`
 
@@ -77,8 +103,7 @@ class DestVI(
     -----
     See further usage examples in the following tutorials:
 
-    1. :doc:`/tutorials/notebooks/spatial/DestVI_tutorial`
-    2. :doc:`/tutorials/notebooks/r/DestVI_in_R`
+    1. :doc:`/tutorials/DestVI_tutorial`
     """
 
     _module_cls = MRDeconv
@@ -135,18 +160,23 @@ class DestVI(
         Parameters
         ----------
         st_adata
-            registered anndata object
+            registered anndata object. It must have the same genes, in the same order, as the
+            data ``sc_model`` was trained on; a :class:`ValueError` is raised otherwise.
         sc_model
             trained CondSCVI model
         vamp_prior_p
             number of mixture parameter for VampPrior calculations
         anndata_setup_kwargs
             Keyword args for :meth:`~scviva.model.DestVI.setup_anndata`
-        **model_kwargs
-            Keyword args for :class:`~scviva.model.DestVI`
+        **module_kwargs
+            Keyword args for :class:`~scviva.model.DestVI`, forwarded to
+            :class:`~scviva.module.MRDeconv`
         """
         attr_dict, var_names, load_state_dict, _ = _get_loaded_data(sc_model)
         registry = attr_dict.pop("registry_")
+        match_reference_genes(
+            st_adata.var_names, var_names, model_name="DestVI", allow_subset=False
+        )
 
         decoder_state_dict = OrderedDict(
             (i[8:], load_state_dict[i]) for i in load_state_dict if i.split(".")[0] == "decoder"
@@ -164,7 +194,7 @@ class DestVI(
         if vamp_prior_p is None:
             mean_vprior = None
             var_vprior = None
-        elif attr_dict["init_params_"]["kwargs"]["module_kwargs"].get("prior") == "mog":
+        elif attr_dict["init_params_"]["kwargs"]["module_kwargs"].get("prior", "normal") == "mog":
             mean_vprior = load_state_dict["prior_means"].clone().detach()
             var_vprior = torch.exp(load_state_dict["prior_log_std"]) ** 2
             mp_vprior = torch.nn.Softmax(dim=-1)(load_state_dict["prior_logits"])
@@ -432,6 +462,9 @@ class DestVI(
             If `True`, ignores `give_mean` and `mc_samples`. In the case of the latter,
             `mc_samples` is used to compute the mean of a transformed distribution.
             If `return_dist` is true the untransformed mean and variance are returned.
+        backend
+            ``"cpu"`` (default) returns :class:`~numpy.ndarray` output; ``"rapids"`` returns
+            :class:`cupy.ndarray` output (requires ``cupy``).
 
         Returns
         -------
@@ -585,6 +618,130 @@ class DestVI(
                 index_names = index_names[indices]
             return pd.DataFrame(data=data, columns=column_names, index=index_names)
 
+    @torch.inference_mode()
+    def sample_expression_for_ct(
+        self,
+        n_samples: int = 1,
+        labels: Sequence[str] | None = None,
+        genes: Sequence[str] | None = None,
+        indices: Sequence[int] | None = None,
+        batch_size: int | None = None,
+        sample_latent: bool = True,
+        sample_counts: bool = True,
+        seed: int | None = None,
+        return_proportions: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+        r"""Sample the counts of every spot attributed to each cell type.
+
+        The observed counts :math:`x_{sg}` of spot :math:`s` and gene :math:`g` are the sum of the
+        counts of the cell types in the spot. Given the model, the expected rate of cell type
+        :math:`c` is proportional to :math:`\pi_{sc} \rho_{scg}` (its proportion times its
+        expression), so the counts attributed to the cell types follow
+        :math:`\mathrm{Multinomial}(x_{sg}, \pi_{s\cdot}\rho_{s\cdot g} / \sum_c \pi_{sc}
+        \rho_{scg})`. :meth:`get_expression_for_ct` returns the mean of this distribution; here
+        it is sampled, which gives integer counts per cell type and spot. With
+        ``sample_latent=True`` the spot latent is also drawn from its approximate posterior
+        :math:`q(z \mid x)` (models with ``n_latent_amortization``), so proportions and cell-type
+        expression vary between draws as well.
+
+        Parameters
+        ----------
+        n_samples
+            Number of posterior draws.
+        labels
+            Cell types to return (default: all cell types of the reference, without the
+            additional cell types). Counts attributed to the other cell types (including the
+            additional ones) are drawn but not returned.
+        genes
+            Genes to return (default: all genes of the model).
+        indices
+            Indices of spots in ``self.adata`` to use. If `None`, all spots are used.
+        batch_size
+            Minibatch size for data loading into model. Defaults to `scvi.settings.batch_size`.
+        sample_latent
+            Draw the spot latent from :math:`q(z \mid x)`; otherwise use its mean. Ignored for
+            models without ``n_latent_amortization``.
+        sample_counts
+            Draw the attribution of the counts; otherwise return its mean, the counts times the
+            attribution probabilities (as :meth:`get_expression_for_ct`).
+        seed
+            Seed of the draws (the global torch random state is left untouched).
+        return_proportions
+            Also return the cell-type proportions of every draw (normalized over ``labels`` and the
+            other cell types, as ``get_proportions(keep_additional=True)``).
+
+        Returns
+        -------
+        Array of shape ``(n_samples, n_spots, len(labels), len(genes))`` (float32). With
+        ``return_proportions``, also an array of shape ``(n_samples, n_spots, len(labels))``.
+        """
+        self._check_if_trained()
+        if n_samples < 1:
+            raise ValueError("n_samples must be at least 1.")
+        cell_types = list(self.cell_type_mapping_extended)
+        labels = list(self.cell_type_mapping) if labels is None else list(labels)
+        unknown = [label for label in labels if label not in cell_types]
+        if unknown:
+            raise ValueError(f"Unknown cell types: {unknown}")
+        label_idx = torch.as_tensor([cell_types.index(label) for label in labels])
+        var_names = self.adata.var_names
+        if genes is None:
+            gene_idx = np.arange(len(var_names))
+        else:
+            gene_idx = var_names.get_indexer(list(genes))
+            if (gene_idx < 0).any():
+                missing = [g for g, i in zip(genes, gene_idx, strict=True) if i < 0]
+                raise ValueError(f"Genes not in the model: {missing[:10]}")
+        gene_idx_t = torch.as_tensor(gene_idx, dtype=torch.long)
+
+        module = self.module
+        device = self.device
+        devices = [device] if device.type == "cuda" else []
+        with torch.random.fork_rng(devices=devices, enabled=seed is not None):
+            if seed is not None:
+                torch.manual_seed(seed)
+            counts_parts, prop_parts = [], []
+            stdl = self._make_data_loader(self.adata, indices=indices, batch_size=batch_size)
+            for tensors in stdl:
+                x = tensors[REGISTRY_KEYS.X_KEY].to(device)
+                if sample_counts and not torch.equal(x, torch.round(x)):
+                    raise ValueError(
+                        "sample_counts=True needs integer counts in the registered layer."
+                    )
+                batch_index = tensors[REGISTRY_KEYS.BATCH_KEY].to(device)
+                ind_x = tensors[REGISTRY_KEYS.INDICES_KEY].long().ravel().to(device)
+                x_obs = x.unsqueeze(0)  # (1, m, n_genes), as inference() in evaluation mode
+                library = x_obs.sum(-1).unsqueeze(-1)
+                if module.n_latent_amortization is not None:
+                    qz, _ = module.z_encoder(torch.log1p(x_obs), batch_index)
+                    z_all = (
+                        qz.sample((n_samples,))[:, 0]
+                        if sample_latent
+                        else qz.loc.expand(n_samples, *qz.loc.shape[1:])
+                    )
+                else:
+                    z_all = torch.log1p(x_obs).expand(n_samples, *x_obs.shape[1:])
+                x_sub = x[:, gene_idx_t.to(device)]
+                batch_counts, batch_props = [], []
+                for d in range(n_samples):
+                    out = module.generative(z_all[d : d + 1], ind_x, library, batch_index)
+                    v = out["v"][0]  # (m, n_types)
+                    rate = v.unsqueeze(-1) * out["px_mu"][0][..., gene_idx_t.to(device)]
+                    total = rate.sum(1, keepdim=True)
+                    probs = torch.where(total > 0, rate / total.clamp_min(1e-30), 0.0)
+                    if sample_counts:
+                        alloc = _multinomial_split(x_sub, probs)
+                    else:
+                        alloc = x_sub.unsqueeze(1) * probs
+                    batch_counts.append(alloc[:, label_idx.to(device)].float().cpu())
+                    batch_props.append(v[:, label_idx.to(device)].float().cpu())
+                counts_parts.append(torch.stack(batch_counts))
+                prop_parts.append(torch.stack(batch_props))
+        counts = torch.cat(counts_parts, dim=1).numpy()
+        if return_proportions:
+            return counts, torch.cat(prop_parts, dim=1).numpy()
+        return counts
+
     @devices_dsp.dedent
     def train(
         self,
@@ -632,6 +789,26 @@ class DestVI(
         **kwargs
             Other keyword args for :class:`~scvi.train.Trainer`.
         """
+        # A validation set is only meaningful when every spot-specific parameter is amortized.
+        # With amortization != "both", the proportions (`V`) and/or latents (`gamma`) are stored
+        # per spot and only optimized for the spots seen during training, so held-out validation
+        # spots keep their random initialization and the validation loss is not meaningful.
+        validation_requested = (
+            train_size < 1.0
+            or bool(validation_size)
+            or kwargs.get("early_stopping", False)
+            or kwargs.get("check_val_every_n_epoch", None) is not None
+        )
+        if validation_requested and self.module.amortization != "both":
+            raise ValueError(
+                "DestVI only supports a validation set (`train_size < 1.0`, `validation_size`, "
+                "`early_stopping`, or `check_val_every_n_epoch`) when `amortization='both'`. With "
+                f"`amortization={self.module.amortization!r}`, the per-spot parameters (`V` and/or"
+                "`gamma`) are not amortized and are trained only on the training spots, leaving "
+                "validation spots at their random initialization. Use `amortization='both'`, or "
+                "train on all spots with `train_size=1.0` and no early stopping / validation."
+            )
+
         update_dict = {
             "lr": lr,
             "n_epochs_kl_warmup": n_epochs_kl_warmup,
@@ -668,8 +845,13 @@ class DestVI(
         %(param_adata)s
         %(param_layer)s
         smoothed_layer
-            param that...
+            When provided, the model adds a spatial-smoothing regularization that encourages a
+            spot's inferred cell-type proportions to agree with those inferred from its
+            neighborhood, yielding spatially smoother deconvolution.
+            Optional; if ``None`` the regularization is disabled.
         %(param_batch_key)s
+        **kwargs
+            Keyword args for :meth:`~scvi.data.AnnDataManager.register_fields`.
         """
         setup_method_args = cls._get_setup_method_args(**locals())
         # add index for each cell (provided to pyro plate for correct minibatching)

@@ -14,7 +14,7 @@ Internal base classes and mixins used to build new scviva models.
    SpatialBaseModel
    SpatialNeighborhoodMixin
    SpatialDeconvolutionMixin
-   ResolVIPredictiveMixin
+   SpatialPredictiveMixin
 ```
 
 ## Data fields
@@ -40,7 +40,20 @@ Internal base classes and mixins used to build new scviva models.
    :nosignatures:
 
    nicheVAE
-   RESOLVAE
-   MRDeconv
    JVAE
+```
+
+## Utilities
+
+```{eval-rst}
+.. currentmodule:: scviva.utils
+
+.. autosummary::
+   :toctree: reference/
+   :nosignatures:
+
+   get_spatial_coords
+   validate_spatial_coords
+   resolve_device
+   stats_dtype
 ```

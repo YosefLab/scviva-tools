@@ -6,4 +6,10 @@
 resolvi
 destvi
 scviva
+gimvi
+stereoscope
+tangram
+diagvi
+harreman
+vision
 ```

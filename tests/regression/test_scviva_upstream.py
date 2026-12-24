@@ -12,9 +12,17 @@ import scvi as scvi_pkg
 import torch
 from scvi.data import synthetic_iid
 from scvi.dataloaders import DataSplitter
-from scvi.external.scviva import SCVIVA as ScviSCVIVA
 
 from scviva.model import SCVIVA as SpatialSCVIVA
+
+# The spatial models were removed from scvi-tools in 1.6, so these upstream comparisons
+# only run against older scvi-tools releases.
+try:
+    from scvi.external.scviva import SCVIVA as ScviSCVIVA
+except ImportError:
+    pytest.skip(
+        "scvi-tools no longer ships scvi.external.scviva (removed in 1.6)", allow_module_level=True
+    )
 
 SEED = 42
 N_LATENT_INTRINSIC = 20

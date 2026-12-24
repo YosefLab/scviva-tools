@@ -32,5 +32,5 @@ encoder has learned a meaningful representation.
 
 ## References
 
-- Lopez et al. (2018) *Deep generative modeling for single-cell transcriptomics*. Nature Methods.
-- Levy et al. (2025) *scVIVA*. bioRxiv.
+- Lopez et al. (2018) _Deep generative modeling for single-cell transcriptomics_. Nature Methods.
+- Levy et al. (2025) _scVIVA_. bioRxiv.
