@@ -379,7 +379,7 @@ def test_resolvi_graph_differential_expression(
     model.differential_expression(groupby="labels", weights=weights, n_samples=n_samples)
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_dataloader_speed_comparison(adata):
     """Side-by-side wall-clock comparison: AnnDataLoader vs GraphDataLoader."""
     RESOLVILegacy = _resolvi_legacy_cls()
@@ -410,7 +410,7 @@ def test_resolvi_dataloader_speed_comparison(adata):
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_elbo_comparable_between_paths(adata):
     """Both paths should reach similar final ELBO after training."""
     RESOLVILegacy = _resolvi_legacy_cls()
@@ -438,7 +438,7 @@ def test_resolvi_elbo_comparable_between_paths(adata):
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_elbo_decreases(adata):
     """ELBO must decrease over training with GraphDataLoader."""
     RESOLVIGraph = _resolvi_graph_cls()
@@ -453,7 +453,7 @@ def test_resolvi_graph_elbo_decreases(adata):
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_latent_shape_graph_path(adata):
     """get_latent_representation() must return (n_obs, n_latent) with GraphDataLoader."""
     RESOLVIGraph = _resolvi_graph_cls()

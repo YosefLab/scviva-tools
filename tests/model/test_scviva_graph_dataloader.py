@@ -205,7 +205,7 @@ def test_scviva_graph_scarches():
     assert pred.shape == (query.n_obs, query_model.n_labels)
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scviva_dataloader_speed_comparison():
     """Side-by-side wall-clock comparison: AnnDataLoader (legacy) vs GraphDataLoader."""
     SCVIVALegacy = _scviva_legacy_cls()
@@ -233,7 +233,7 @@ def test_scviva_dataloader_speed_comparison():
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scviva_elbo_comparable_between_paths():
     """Both dataloader paths should reach similar final ELBO after training."""
     SCVIVALegacy = _scviva_legacy_cls()
@@ -257,7 +257,7 @@ def test_scviva_elbo_comparable_between_paths():
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scviva_graph_elbo_decreases():
     """ELBO must decrease over training with GraphDataLoader."""
     adata = _prepare_scviva_adata()
@@ -278,7 +278,7 @@ def test_scviva_graph_elbo_decreases():
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scviva_latent_shape_graph_path():
     """get_latent_representation() returns (n_obs, n_latent) with GraphDataLoader."""
     adata = _prepare_scviva_adata()

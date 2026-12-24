@@ -11,8 +11,8 @@ paths. The graph path's advantage is: (1) edge features in every batch enabling 
 layers, (2) model-side neighbor expression cache reducing CPU-GPU transfer overhead,
 (3) clean extension point for message-passing variants.
 
-All tests are marked @pytest.mark.benchmark and skipped by default in CI.
-Run explicitly: pytest tests/regression/test_graph_vs_ann_spatial_quality.py -m benchmark
+All tests are marked @pytest.mark.optional and skipped by default in CI.
+Run explicitly: pytest tests/regression/test_graph_vs_ann_spatial_quality.py --optional
 """
 
 from __future__ import annotations
@@ -157,7 +157,7 @@ def spatial_adata():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_edge_features_in_batch(spatial_adata):
     """Every GraphDataLoader batch exposes edge_attr with distance information.
 
@@ -206,7 +206,7 @@ def test_resolvi_graph_edge_features_in_batch(spatial_adata):
     print("AnnDataLoader batch: flat dict, no graph structure")
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_latent_biological_conservation(spatial_adata):
     """Graph and ANN dataloaders achieve comparable biological conservation (NMI, silhouette).
 
@@ -261,7 +261,7 @@ def test_resolvi_graph_latent_biological_conservation(spatial_adata):
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_spatial_neighborhood_preservation(spatial_adata):
     """Graph path preserves spatial neighborhood structure at least as well as ANN path.
 
@@ -302,7 +302,7 @@ def test_resolvi_graph_spatial_neighborhood_preservation(spatial_adata):
     )
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_connectivity_by_domain(spatial_adata):
     """scib graph_connectivity: latent graph preserves domain-level connectivity.
 
@@ -351,7 +351,7 @@ def test_resolvi_graph_connectivity_by_domain(spatial_adata):
     assert gc_graph >= gc_ann - 0.15, f"Graph GC={gc_graph:.3f} degraded vs ANN GC={gc_ann:.3f}"
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_cache_reduces_neighbor_overhead(spatial_adata):
     """Graph path + model-side cache avoids repeated CPU-side neighbor expression lookup.
 

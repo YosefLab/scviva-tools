@@ -4,10 +4,10 @@ Tests the full scib-metrics ``Benchmarker`` pipeline with all three spatial
 metric axes (CoordinatePreservation, NichePreservation, DomainBoundary) on
 latent spaces produced by ResolVI and SCVIVA with GraphDataSplitter.
 
-All tests are ``@pytest.mark.benchmark`` and skipped by default in CI.
+All tests are ``@pytest.mark.optional`` and skipped by default in CI.
 Run explicitly:
 
-    pytest tests/regression/test_scib_metrics_spatial.py -m benchmark -q
+    pytest tests/regression/test_scib_metrics_spatial.py --optional -q
 """
 
 from __future__ import annotations
@@ -224,7 +224,7 @@ def _build_benchmarker(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_scib_spatial_metrics():
     """Full scib-metrics Benchmarker on ResolVI GraphDataLoader latent space.
 
@@ -272,7 +272,7 @@ def test_resolvi_scib_spatial_metrics():
     print(f"  {'NMI':<45}: {nmi:.3f}")
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_resolvi_graph_vs_ann_scib_spatial():
     """Graph path produces comparable or better spatial scores vs AnnDataLoader.
 
@@ -341,7 +341,7 @@ def test_resolvi_graph_vs_ann_scib_spatial():
         assert vg >= vl - 0.15, f"Graph {col}={vg:.3f} degraded vs legacy {col}={vl:.3f}"
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scviva_scib_spatial_metrics():
     """Full scib-metrics Benchmarker on SCVIVA GraphDataLoader latent space.
 
@@ -392,7 +392,7 @@ def test_scviva_scib_spatial_metrics():
         print(f"  {col:<45}: {float(results.loc['X_scVIVA', col]):.3f}")
 
 
-@pytest.mark.benchmark
+@pytest.mark.optional
 def test_scib_spatial_metrics_unit_range():
     """All spatial metric values must lie in [0, 1] for any trained model.
 
