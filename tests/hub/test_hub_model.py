@@ -257,7 +257,9 @@ def test_hub_model_push_pull_hf(tmp_path):
         assert type(sc_model) is RNAStereoscope
         assert pulled.adata is not None
         # scvi-tools loads it too, from the recorded scviva-tools module
-        assert type(scvi.hub.HubModel(pulled.local_dir).model) is RNAStereoscope
+        # (the snapshot holds no README.md: the model card is downloaded separately)
+        scvi_hub_model = scvi.hub.HubModel(pulled.local_dir, model_card=pulled.model_card)
+        assert type(scvi_hub_model.model) is RNAStereoscope
 
         st_adata = _pseudo_spots(sc_model.adata)
         SpatialStereoscope.setup_anndata(st_adata)
