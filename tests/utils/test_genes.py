@@ -9,7 +9,7 @@ from scviva.utils import match_reference_genes
 
 
 def _match(st, ref):
-    return match_reference_genes(st, ref, model_name="Model", allow_subset=True)
+    return match_reference_genes(st, ref, model_name="Model")
 
 
 def test_match_reference_genes_identical_returns_none():

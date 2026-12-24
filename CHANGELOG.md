@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
+  imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
+  {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
+  the Tabula Sapiens `RNAStereoscope` references of the
+  [scvi-tools organization](https://huggingface.co/scvi-tools) on Hugging Face.
+    - {class}`scviva.hub.HubModel` is a {class}`scvi.hub.HubModel` that loads a repository
+      recorded under `scvi.model` or `scvi.external` with the scviva-tools class of the same name
+      (`hub_model.model` is then, for example, a {class}`scviva.external.RNAStereoscope`), also
+      from a checkpoint saved by scvi-tools. Every other model is loaded as by scvi-tools: the
+      `CondSCVI` references of DestVI stay {class}`scvi.model.CondSCVI`.
+    - {meth}`scviva.hub.HubMetadata.from_dir` and {meth}`scviva.hub.HubModelCardHelper.from_dir`
+      record `scviva.model` or `scviva.external` as the parent module of an uploaded scviva-tools
+      model; such a repository also loads with {class}`scvi.hub.HubModel` where scviva-tools is
+      installed. `HubModel.push_to_huggingface_hub` adds scviva-tools models other than
+      Stereoscope to no collection (scvi-tools would file `SCVIVA` under scVI).
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
@@ -25,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- {meth}`scviva.model.DestVI.from_rna_model` accepts spatial data with a subset of the genes of
+  the reference `CondSCVI` model, in any order (0.1.9 raised a `ValueError`). Genes are matched
+  by name and the softmax of the reference decoder is restricted to the genes of the spatial
+  data, which renormalizes the reference expression profiles over the measured genes; no gene
+  is zero-filled. Pretrained scvi-hub references therefore work on spatial data that lacks some
+  of their genes. Genes absent from the reference still raise a `ValueError`.
+  `scviva.utils.match_reference_genes` loses its `allow_subset` argument.
 - Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
   connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
   The search on the observations spent the slots on the observations of the same spot (identical
