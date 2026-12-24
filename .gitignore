@@ -54,4 +54,5 @@ MANIFEST
 Thumbs.db
 /docs/architecture/*.html
 /docs/superpowers/
+/.ai_handoff.md
 /.claude/
