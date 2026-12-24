@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `scviva.dataloaders.GraphDataLoader` and `GraphDataSplitter`: graph-aware spatial
+  mini-batches (PyG `Data` objects with `edge_index` and distance `edge_attr`) backed by the
+  scvi-tools `AnnDataLoader`/`DataSplitter`.
+- resolVI: `train(cache_neighbor_expression=..., neighbor_expression_cache_max_bytes=...)`, a
+  guarded dense expression cache on the device from which the module gathers the neighbor
+  expression, instead of a per-batch read of the neighbors. `"auto"` (default) enables it for
+  graph dataloading when the estimated cache size is below the limit.
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
@@ -25,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ResolVI` and `SCVIVA` now train with `GraphDataSplitter` by default. `SCVIVA` uses the
+  registered `niche_indexes`/`niche_distances` graph fields and does not prefetch the raw
+  neighbor expression.
 - Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
   connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
   The search on the observations spent the slots on the observations of the same spot (identical
@@ -59,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `GraphDataSplitter` no longer passes semi-supervised kwargs (e.g. `n_samples_per_label`) on
+  to `AnnDataLoader`, which raised a `TypeError` in semi-supervised resolVI workflows; the label
+  resampling is applied to the indices before the `GraphDataLoader` is built.
 - **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
   'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
   import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor
