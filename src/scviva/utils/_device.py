@@ -65,21 +65,24 @@ def stats_dtype(device: torch.device | str) -> torch.dtype:
 
 @cache
 def _supports_sparse_csr(device_type: str) -> bool:
-    """Whether a device of this type can hold a sparse CSR tensor.
+    """Whether a device of this type can hold a sparse CSR tensor and multiply it.
 
     MPS has no sparse CSR/CSC support (torch 2.16), while sparse COO works there. Probed once
     rather than compared against a torch version, so the CSR path is used as soon as a torch
-    build supports it.
+    build supports it. The probe also runs a tiny ``torch.sparse.mm``: a torch build could let
+    a device store CSR before its product kernels exist, and switching to CSR then would only
+    fail later, in the statistics.
     """
     if device_type == "cpu":
         return True
     try:
-        torch.sparse_csr_tensor(
+        csr = torch.sparse_csr_tensor(
             torch.zeros(2, dtype=torch.long),
             torch.zeros(1, dtype=torch.long),
             torch.ones(1),
             size=(1, 1),
         ).to(device_type)
+        torch.sparse.mm(csr, torch.ones(1, 1).to(device_type))
     except (NotImplementedError, RuntimeError):
         return False
     return True

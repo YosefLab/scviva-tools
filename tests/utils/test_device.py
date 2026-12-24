@@ -100,3 +100,17 @@ def test_to_torch_sparse_on_mps():
     assert W_t.device.type == "mps"
     out = torch.sparse.mm(W_t, torch.tensor(X, dtype=torch.float32, device="mps"))
     np.testing.assert_allclose(out.cpu().numpy(), W @ X, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("mm_works", [True, False])
+def test_supports_sparse_csr_requires_sparse_mm(monkeypatch, mm_works):
+    """A device that can store a CSR tensor but cannot multiply it must keep COO."""
+    # Pretend any device accepts the probe tensors (they stay on CPU).
+    monkeypatch.setattr(torch.Tensor, "to", lambda self, *args, **kwargs: self)
+    if not mm_works:
+
+        def no_kernel(*args, **kwargs):
+            raise NotImplementedError("no sparse CSR mm kernel")
+
+        monkeypatch.setattr(torch.sparse, "mm", no_kernel)
+    assert device_utils._supports_sparse_csr.__wrapped__("fakegpu") is mm_works
