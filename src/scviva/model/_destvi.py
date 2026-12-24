@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
+from copy import deepcopy
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -160,8 +161,11 @@ class DestVI(
         Parameters
         ----------
         st_adata
-            registered anndata object. It must have the same genes, in the same order, as the
-            data ``sc_model`` was trained on; a :class:`ValueError` is raised otherwise.
+            registered anndata object. Its genes may be a subset of the genes ``sc_model`` was
+            trained on, in any order; they are matched by gene name, and the expression
+            profiles of the reference are renormalized over the genes of ``st_adata`` (the
+            softmax of the reference decoder is restricted to them). A :class:`ValueError` is
+            raised if it has genes absent from the reference.
         sc_model
             trained CondSCVI model
         vamp_prior_p
@@ -174,9 +178,7 @@ class DestVI(
         """
         attr_dict, var_names, load_state_dict, _ = _get_loaded_data(sc_model)
         registry = attr_dict.pop("registry_")
-        match_reference_genes(
-            st_adata.var_names, var_names, model_name="DestVI", allow_subset=False
-        )
+        positions = match_reference_genes(st_adata.var_names, var_names, model_name="DestVI")
 
         decoder_state_dict = OrderedDict(
             (i[8:], load_state_dict[i]) for i in load_state_dict if i.split(".")[0] == "decoder"
@@ -188,6 +190,30 @@ class DestVI(
         )
         px_r = load_state_dict["px_r"]
         per_ct_bias = load_state_dict["per_ct_bias"]
+        if positions is not None:
+            # The reference decoder ends in a softmax over its genes. Keeping the rows of the
+            # last layer that belong to the genes of the spatial data gives the softmax over
+            # these genes only, that is, the reference expression profiles renormalized to the
+            # genes that were measured. The library size of a spot is the sum over the same
+            # genes, so no count is expected for a gene that was not measured.
+            logger.info(
+                f"Using the {len(positions)} genes of the spatial data out of the "
+                f"{len(var_names)} genes of the reference model; the reference expression "
+                "profiles are renormalized over these genes."
+            )
+            index = torch.as_tensor(positions, dtype=torch.long)
+            px_decoder_state_dict = OrderedDict(
+                (key, value[index.to(value.device)])
+                for key, value in px_decoder_state_dict.items()
+            )
+            px_r = px_r[index.to(px_r.device)]
+            per_ct_bias = per_ct_bias[:, index.to(per_ct_bias.device)]
+            # the registry of the reference is only used to transfer the batch categories
+            registry = deepcopy(registry)
+            x_state = registry["field_registries"][REGISTRY_KEYS.X_KEY]["state_registry"]
+            x_state["n_vars"] = len(positions)
+            if "column_names" in x_state:
+                x_state["column_names"] = np.asarray(x_state["column_names"])[positions]
         mapping = registry["field_registries"]["labels"]["state_registry"]["categorical_mapping"]
 
         dropout_decoder = attr_dict["init_params_"]["non_kwargs"]["dropout_rate"]
