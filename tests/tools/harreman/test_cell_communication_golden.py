@@ -12,6 +12,8 @@ intentional and documented in the changelog.
 models.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,7 +26,7 @@ from scviva.tools.harreman.tools.cell_communication import (
     compute_gene_pairs,
 )
 
-GOLDEN_PATH = __file__.rsplit("/", 1)[0] + "/data/cell_communication_golden.npz"
+GOLDEN_PATH = Path(__file__).parent / "data" / "cell_communication_golden.npz"
 
 
 def _ccc_ready_adata(ct_specific: bool) -> AnnData:

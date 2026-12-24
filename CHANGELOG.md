@@ -59,6 +59,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Harreman on Apple Silicon (MPS):** local autocorrelation and correlation, module scores, and
+  cell communication and interacting cell scores (cell type-aware or not) failed on MPS, which
+  `device="auto"` selects on a Mac: MPS cannot hold sparse CSR tensors
+  (`Could not run 'new_compressed_tensor' from the 'mps:0' device`). The spatial weights are
+  held as sparse COO on devices without CSR support (`scviva.utils._device.to_torch_sparse`,
+  which checks the device once rather than the torch version). Results match CPU to float32
+  precision.
+- **VISION on MPS:** signature scoring holds the expression matrix dense only while it fits
+  in a quarter of the MPS memory limit (dense is ~25-35% faster there), and as sparse COO
+  beyond that, instead of always making it dense, which could exhaust memory on large data.
+- **resolVI trained on MPS:** `get_latent_representation`, `get_normalized_expression`,
+  `predict` and `get_neighbor_abundance` failed with a device mismatch. They chose their device
+  with scvi-tools' `"auto"`, which never selects MPS, so the minibatches went to CPU while the
+  module (and Pyro's stored priors) stayed on MPS. They now run on the device the model is on.
 - **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
   'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
   import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor

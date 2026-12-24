@@ -2,6 +2,7 @@ import sys
 
 import numpy as np
 import pytest
+import torch
 from scvi.data import synthetic_iid
 
 from scviva.model._resolvi import ResolVI
@@ -339,3 +340,18 @@ def test_resolvi_scarches(coords_adata):
     assert len(predicted) == query_adata.n_obs
     latent = query_resolvi.get_latent_representation(query_adata)
     assert latent.shape[0] == query_adata.n_obs
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_resolvi_inference_after_mps_training(coords_adata):
+    """Inference runs on the device the model was trained on: scvi-tools' "auto" device never
+    selects MPS, which used to send the minibatches (and the posterior sampling) to CPU while the
+    module and Pyro's parameter store stayed on MPS."""
+    adata = coords_adata.copy()
+    ResolVI.setup_anndata(adata, labels_key="labels")
+    model = ResolVI(adata, semisupervised=True)
+    model.train(max_epochs=1, accelerator="mps")
+    assert model.get_latent_representation().shape[0] == adata.n_obs
+    assert model.get_normalized_expression(n_samples=2).shape == adata.shape
+    assert len(model.predict(adata, num_samples=2)) == adata.n_obs
+    assert model.get_neighbor_abundance(n_samples=2).shape[0] == adata.n_obs
