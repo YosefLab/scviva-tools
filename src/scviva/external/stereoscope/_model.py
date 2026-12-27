@@ -250,7 +250,6 @@ class SpatialStereoscope(SpatialDeconvolutionMixin, UnsupervisedTrainingMixin, S
             st_adata.var_names,
             sc_model.adata.var_names,
             model_name="SpatialStereoscope",
-            allow_subset=True,
         )
         if positions is not None:
             # gene-specific parameters are independent across genes, so they can be

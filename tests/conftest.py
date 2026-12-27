@@ -19,12 +19,18 @@ from scviva.model.base._spatial_base import SpatialBaseModel
 
 
 def pytest_addoption(parser):
-    """Add the --optional and --seed command line options."""
+    """Add the --optional, --private and --seed command line options."""
     parser.addoption(
         "--optional",
         action="store_true",
         default=False,
         help="Run tests marked as optional (e.g. requiring real model training).",
+    )
+    parser.addoption(
+        "--private",
+        action="store_true",
+        default=False,
+        help="Run tests marked as private (they need private keys, e.g. HF_API_TOKEN).",
     )
     parser.addoption(
         "--seed",
@@ -73,7 +79,7 @@ def pytest_fixture_post_finalizer(fixturedef):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip optional tests unless --optional is passed, and vice versa."""
+    """Skip optional/private tests unless --optional/--private is passed, and vice versa."""
     run_optional = config.getoption("--optional")
     skip_optional = pytest.mark.skip(reason="need --optional option to run")
     skip_non_optional = pytest.mark.skip(reason="test not marked with pytest.mark.optional")
@@ -82,6 +88,15 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_optional)
         elif run_optional and "optional" not in item.keywords:
             item.add_marker(skip_non_optional)
+
+    run_private = config.getoption("--private")
+    skip_private = pytest.mark.skip(reason="need --private option to run")
+    skip_non_private = pytest.mark.skip(reason="test not marked with pytest.mark.private")
+    for item in items:
+        if not run_private and "private" in item.keywords:
+            item.add_marker(skip_private)
+        elif run_private and "private" not in item.keywords:
+            item.add_marker(skip_non_private)
 
 
 class _MinimalSpatialModel(SpatialBaseModel, UnsupervisedTrainingMixin):
