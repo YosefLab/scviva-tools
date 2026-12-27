@@ -355,3 +355,23 @@ def test_resolvi_inference_after_mps_training(coords_adata):
     assert model.get_normalized_expression(n_samples=2).shape == adata.shape
     assert len(model.predict(adata, num_samples=2)) == adata.n_obs
     assert model.get_neighbor_abundance(n_samples=2).shape[0] == adata.n_obs
+
+
+@pytest.mark.parametrize(
+    ("gene_likelihood", "expected"),
+    [("nb", "nb"), ("poisson", "poisson"), ("negative_binomial", "nb")],
+)
+def test_resolvi_gene_likelihood(gene_likelihood, expected):
+    adata = _prepare_adata_with_neighbors(batch_size=50)
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata, gene_likelihood=gene_likelihood)
+    assert model.module.model.gene_likelihood == expected
+    model.train(max_epochs=1)
+
+
+@pytest.mark.parametrize("gene_likelihood", ["zinb", "unknown"])
+def test_resolvi_unsupported_gene_likelihood_raises(gene_likelihood):
+    adata = _prepare_adata_with_neighbors(batch_size=50)
+    ResolVI.setup_anndata(adata)
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        ResolVI(adata, gene_likelihood=gene_likelihood)

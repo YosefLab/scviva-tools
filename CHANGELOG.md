@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gene_likelihood` is now checked. {class}`~scviva.model.SCVIVA` failed in `train()` with an
+  `UnboundLocalError` for `"negative_binomial"`, {class}`~scviva.model.ResolVI` silently trained
+  a negative binomial for any value other than `"poisson"` (including `"zinb"`), and
+  {class}`~scviva.model.GIMVI` failed with a `TypeError` for an unknown entry of
+  `generative_distributions`. All three now accept `"negative_binomial"` as an alias for `"nb"`
+  and raise a `ValueError` for unsupported values (see scvi-tools#4170).
 - **Harreman on Apple Silicon (MPS):** local autocorrelation and correlation, module scores, and
   cell communication and interacting cell scores (cell type-aware or not) failed on MPS, which
   `device="auto"` selects on a Mac: MPS cannot hold sparse CSR tensors

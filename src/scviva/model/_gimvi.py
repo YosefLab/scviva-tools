@@ -59,8 +59,8 @@ class GIMVI(SpatialBaseModel):
         AnnData object registered via :meth:`~scviva.model.GIMVI.setup_anndata`
         containing spatial transcriptomics data.
     generative_distributions
-        List of generative distributions for seq and spatial data.
-        Defaults to ``['zinb', 'nb']``.
+        List of generative distributions for seq and spatial data, each one of ``'zinb'``,
+        ``'nb'`` or ``'poisson'``. Defaults to ``['zinb', 'nb']``.
     model_library_size
         Whether to model library size per dataset. Defaults to ``[True, False]``.
     n_latent
