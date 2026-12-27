@@ -1,0 +1,7 @@
+{
+  "scvi_version": "1.5.2",
+  "anndata_version": "0.13.0",
+  "model_cls_name": "RNAStereoscope",
+  "training_data_url": null,
+  "model_parent_module": "scvi.model"
+}
