@@ -100,6 +100,13 @@ class JVAE(BaseModuleClass):
         self.n_input_list = dim_input_list
         self.total_genes = total_genes
         self.indices_mappings = indices_mappings
+        gene_likelihoods = ["nb" if gl == "negative_binomial" else gl for gl in gene_likelihoods]
+        for gl in gene_likelihoods:
+            if gl not in ("zinb", "nb", "poisson"):
+                raise ValueError(
+                    "Each entry of `generative_distributions` must be one of 'zinb', 'nb', "
+                    f"'poisson', but got {gl!r}."
+                )
         self.gene_likelihoods = gene_likelihoods
         self.model_library_bools = model_library_bools
         for mode in range(len(dim_input_list)):

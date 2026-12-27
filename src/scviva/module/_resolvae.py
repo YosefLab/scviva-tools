@@ -31,6 +31,17 @@ from scvi.nn import DecoderSCVI, Encoder
 _RESOLVAE_PYRO_MODULE_NAME = "resolvae"
 
 
+def _check_gene_likelihood(gene_likelihood: str) -> str:
+    """Map ``"negative_binomial"`` to ``"nb"`` and reject unsupported likelihoods."""
+    if gene_likelihood == "negative_binomial":
+        gene_likelihood = "nb"
+    if gene_likelihood not in ("nb", "poisson"):
+        raise ValueError(
+            f"`gene_likelihood` must be one of 'nb', 'poisson', but got {gene_likelihood!r}."
+        )
+    return gene_likelihood
+
+
 class RESOLVAEModel(PyroModule):
     """A PyroModule that serves as the model for the RESOLVAE class.
 
@@ -150,7 +161,7 @@ class RESOLVAEModel(PyroModule):
         self.dispersion = dispersion
         self.n_latent = n_latent
         self.mixture_k = mixture_k
-        self.gene_likelihood = gene_likelihood
+        self.gene_likelihood = _check_gene_likelihood(gene_likelihood)
         self.n_batch = n_batch
         self.n_input = n_input
         self.n_obs = n_obs
@@ -1226,7 +1237,7 @@ class RESOLVAE(PyroBaseModuleClass):
         self.dispersion = dispersion
         self.n_latent = n_latent
         self.mixture_k = mixture_k
-        self.gene_likelihood = gene_likelihood
+        self.gene_likelihood = _check_gene_likelihood(gene_likelihood)
         self.n_batch = n_batch
         self.n_input = n_input
         self.n_obs = n_obs

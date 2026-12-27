@@ -255,3 +255,9 @@ def test_gimvi_reinit():
     model.train(max_epochs=1)
     model = GIMVI(adata_seq, adata_spatial)
     model.train(max_epochs=1)
+
+
+def test_gimvi_unknown_generative_distribution_raises(gimvi_data):
+    adata_seq, adata_spatial = gimvi_data
+    with pytest.raises(ValueError, match="`generative_distributions` must be one of"):
+        _setup_and_build(adata_seq, adata_spatial, generative_distributions=["unknown", "nb"])
