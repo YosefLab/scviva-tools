@@ -154,12 +154,14 @@ def test_setup_adata_from_destvi_structure(destvi_models, vision_destvi):
     out = vision_destvi
     meta = out.uns["vision_destvi"]
     assert meta["draw_layers"] == ["attributed_draw_0", "attributed_draw_1"]
-    assert set(out.layers) == {"scale", "attributed", "attributed_draw_0", "attributed_draw_1"}
+    # anndata >= 0.13 also lists X under the key None
+    layers = {key for key in out.layers if key is not None}
+    assert layers == {"scale", "attributed", "attributed_draw_0", "attributed_draw_1"}
     assert "deconv_posterior" not in out.uns
     assert list(out.var_names) == list(model.adata.var_names)
     assert not out.obs[["barcodes", "ct"]].duplicated().any()
     assert (out.obs["proportion"] > 0.05).all()
-    for layer in out.layers:
+    for layer in layers:
         totals = np.asarray(out.layers[layer].sum(1)).ravel()
         assert np.allclose(totals[totals > 0], 1e4, rtol=1e-4)
     spot_pos = st.obs_names.get_indexer(out.obs["barcodes"])
