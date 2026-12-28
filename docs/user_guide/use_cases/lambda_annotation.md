@@ -18,6 +18,16 @@ LAMBDA is a separate, optional package. scviva-tools does not import it: the two
 | {class}`~scviva.model.ResolVI` latent space or predicted labels | cell types                  | cluster column and embedding            |
 | {class}`~scviva.model.SCVIVA` latent space, clustered           | cell types and their states | cluster column and embedding            |
 
+## Tutorials
+
+Two tutorials include an optional LAMBDA section, which prepares the input file, gives the request for
+Claude Code and joins the labels back to the data:
+
+- **Spatial niches:** [Naming the niches with LAMBDA](../../tutorials/scVIVA_tutorial.ipynb#naming-the-niches-with-lambda-optional) in the scVIVA tutorial (human breast
+  cancer, 10x Xenium).
+- **Cell types:** [Naming clusters with LAMBDA](../../tutorials/resolVI_tutorial.ipynb#naming-clusters-with-lambda-optional) in the resolVI tutorial (mouse brain, 10x
+  Xenium).
+
 ## Installation
 
 LAMBDA requires Python 3.10 to 3.12, while scviva-tools supports 3.12 to 3.14. It is not on PyPI

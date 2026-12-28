@@ -2,15 +2,23 @@
 
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
-Provides seven spatial transcriptomics models and tools as first-class citizens:
+Models and tools by main use:
 
-- **scVIVA** — niche-aware representation learning (Levy et al., 2025)
-- **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
-- **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
-- **GIMVI** — joint imputation of missing genes across paired scRNA-seq and spatial data (Lopez et al., 2019)
-- **Stereoscope** — probabilistic cell-type deconvolution of spatial spots (Andersson et al., 2020)
-- **Tangram** — mapping scRNA-seq data onto spatial coordinates (Biancalani et al., 2021)
-- **Harreman** — metabolic exchange and cell-cell communication inference for spatial data (Etxezarreta-Arrastoa et al., 2025), integrating outputs from DestVI, ResolVI, and SCVIVA
+- **Denoising and niche modeling**
+    - **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
+    - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
+- **Cell-type deconvolution and mapping**
+    - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
+    - **Stereoscope** — probabilistic cell-type deconvolution of spatial spots (Andersson et al., 2020)
+    - **Tangram** — mapping scRNA-seq data onto spatial coordinates (Biancalani et al., 2021)
+- **Integration and imputation**
+    - **gimVI** — joint imputation of missing genes across paired scRNA-seq and spatial data (Lopez et al., 2019)
+    - **DiagVI** — diagonal integration of unpaired modalities, such as scRNA-seq with spatial transcriptomics or proteomics
+- **Communication and gene programs**
+    - **Harreman** — metabolic exchange and cell-cell communication inference for spatial data (Etxezarreta-Arrastoa et al., 2025), integrating outputs from DestVI, ResolVI, and SCVIVA
+    - **VISION** — gene signature scoring and interpretation of similarity maps (DeTomaso et al., 2019)
+- **Niche and cell-type annotation**
+    - **[LAMBDA](docs/user_guide/use_cases/lambda_annotation.md)** — naming of cell types and spatial niches with an LLM (Bakulin et al.; optional companion package)
 
 See [docs/user_guide/models](docs/user_guide/models) for a full description of each model, and
 [docs/tutorials](docs/tutorials) for worked examples of every model above.
