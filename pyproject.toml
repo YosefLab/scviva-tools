@@ -112,6 +112,15 @@ doc = [
   "sphinxcontrib-bibtex",
   "torch-geometric",
 ]
+# LAMBDA: LLM annotation of clusters and niches. A dependency group and not an extra, because
+# scLAMBDA is not on PyPI and PyPI rejects packages whose extras point to a git repository.
+# scLAMBDA does not support Python 3.13 yet: there, the group installs nothing.
+lambda = [
+  """\
+  sclambda[anthropic,excel] @ git+https://github.com/YosefLab/scLAMBDA@b0bebe71ccb95b74289e472af28dd1c5d143a659 ; \
+  python_version<'3.13'\
+  """,
+]
 
 [tool.hatch]
 build.targets.wheel.packages = [ "src/scviva" ]
@@ -127,6 +136,10 @@ envs.hatch-test.matrix = [ { python = [ "3.12", "3.13", "3.14" ] } ]
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 envs.test-cuda.template = "hatch-test"
 envs.test-cuda.features = [ "cuda", "rapids-cuda13", "spatial" ]
+envs.test-lambda.template = "hatch-test"
+envs.test-lambda.python = "3.12"
+envs.test-lambda.features = [ "spatial" ]
+envs.test-lambda.dependency-groups = [ "dev", "lambda", "test" ]
 envs.test-metal.template = "hatch-test"
 envs.test-metal.features = [ "metal", "spatial" ]
 

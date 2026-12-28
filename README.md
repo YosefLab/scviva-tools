@@ -3,6 +3,7 @@
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
 Provides seven spatial transcriptomics models and tools as first-class citizens:
+
 - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
 - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
 - **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
@@ -72,6 +73,13 @@ scviva.pl.harreman.local_correlation_plot(adata)
 `scviva.tl.harreman` itself exposes a scanpy-style sub-API: `tl`/`hs`/`pp`/`ds`/`pl` for
 tools/hotspot/preprocessing/datasets/plotting, plus a stateful `HarremanAnalysis` wrapper
 (`scviva.tools.harreman.HarremanAnalysis`) that can integrate DestVI/ResolVI/SCVIVA outputs.
+
+### LLM annotation of clusters and niches (LAMBDA)
+
+[LAMBDA](https://github.com/YosefLab/scLAMBDA) is a separate, optional package from the Yosef Lab that
+uses an LLM to name cell types and spatial niches, from Claude Code or Python. It works on the
+clusters and niches obtained with scviva-tools models; see the
+[guide](docs/user_guide/use_cases/lambda_annotation.md).
 
 ## Documentation
 
