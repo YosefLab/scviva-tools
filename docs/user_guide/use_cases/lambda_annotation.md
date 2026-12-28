@@ -170,7 +170,8 @@ labels.index = labels.index.astype(str)
 adata.obs["niche_name"] = labels["cell_type_L1"].reindex(adata.obs_names).astype("category")
 ```
 
-`cell_type_L1` holds the label (also for niches), `original_cluster` your cluster name,
+`cell_type_L1` holds the label (also for niches), `original_cluster` your cluster name (this column is
+left out when the names are plain numbers, as from Leiden clustering; `L1` then holds them),
 `assessment_status_L1` whether the evidence singled out one identity (`resolved`) or a close
 alternative remains (`best_effort`), and `uncertainty_L1` what is left open.
 
