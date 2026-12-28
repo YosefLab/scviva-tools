@@ -35,11 +35,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
   tests every draw with the same permutations and combines them with Rubin's rules (or as an
   exact permutation test of the draw-averaged score).
+- `scviva.tools.harreman.tools.compute_cell_communication_posterior`: the cell type-agnostic
+  counterpart of `compute_ct_cell_communication_posterior`. It tests every posterior draw with
+  the same permutations and combines each permutation side (Rubin's rules, or an exact
+  permutation test of the draw-averaged score) before keeping the larger p-value. To support it,
+  `compute_cell_communication(store_permutations=True)` keeps the permutation scores of the
+  non-parametric test in `uns["ccc_results"]["np"][level]["perm_cs_a"/"perm_cs_b"]`.
 - `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
   observations of the same spot.
 
 ### Changed
 
+- `HarremanAnalysis(adata, model=resolvi_model)`: `compute_cell_communication` reads the counts
+  (`layer_key`, `adata.X` by default), like every other step, instead of the resolVI denoised
+  layer. The layer is still attached as `adata.layers["harreman_denoised"]`, and passing it as
+  `layer_key_np_test` now warns. On MERFISH colon data with simulated segmentation errors and
+  background, the observed counts recovered the communication of the uncorrupted cells best in
+  every setting tested (unsupervised and semi-supervised resolVI, radius and 10-nearest-neighbour
+  graphs, with and without cell types); the denoised layer called about three times as many false
+  gene pairs between cell types. Results with a resolVI model change; the parametric test can be
+  used again.
 - {meth}`scviva.model.DestVI.from_rna_model` accepts spatial data with a subset of the genes of
   the reference `CondSCVI` model, in any order (0.1.9 raised a `ValueError`). Genes are matched
   by name and the softmax of the reference decoder is restricted to the genes of the spatial
