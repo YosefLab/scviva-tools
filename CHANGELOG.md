@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **NOLAN: spatial niches shared across slides** (`scviva.tl.nolan`), ported from
+  [NicheExplorer](https://github.com/artemy-bakulin/NicheExplorer) 0.3.0 (default recipe).
+  {func}`scviva.tools.nolan.find_niches` describes every cell by the average of a shared
+  embedding (scVI, resolVI, scVIVA or DestVI proportions) over three nested disks and clusters
+  these descriptions jointly across slides with a Gaussian mixture; it writes the niches to
+  `adata.obs` and returns a {class}`scviva.tools.nolan.Nolan` model.
+  {func}`scviva.tools.nolan.predict_niches` labels new slides with a fitted model. The earlier
+  `recipe="retained"` of NicheExplorer is not included, and models saved with the `nolan`
+  package cannot be loaded. `threadpoolctl` (already required by scikit-learn) is now a direct
+  dependency.
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
