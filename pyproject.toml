@@ -101,7 +101,7 @@ urls.Source = "https://github.com/YosefLab/scviva-tools"
 
 [dependency-groups]
 dev = [ "pre-commit", "twine>=4.0.2" ]
-test = [ "coverage", "pytest>=7", "pytest-cov", "pytest-pretty" ]
+test = [ "coverage", "huggingface-hub", "pytest>=7", "pytest-cov", "pytest-pretty" ]
 doc = [
   "ipykernel",
   "ipython",
@@ -205,6 +205,7 @@ ini_options.addopts = "-v --tb=short -p no:randomly"
 ini_options.markers = [
   "cuda: mark tests that require CUDA GPU",
   "optional: mark optional tests (usually slower or requiring external resources)",
+  "private: mark tests that use private keys (e.g. the Hugging Face token HF_API_TOKEN)",
 ]
 ini_options.xfail_strict = true
 

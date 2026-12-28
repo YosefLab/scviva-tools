@@ -22,6 +22,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_torch_sparse
 
 from . import models
 
@@ -235,7 +236,7 @@ def compute_local_autocorrelation(
         dtype=dtype,
         device=device,
     )
-    weights = _to_torch_csr(weights, dtype, device)
+    weights = to_torch_sparse(weights, dtype, device)
 
     def _block_auto_correlation(start):
         x = standardize_block(
@@ -439,16 +440,6 @@ def _resolve_gene_chunk_size(gene_chunk_size, chunk_memory_gb, n_cells, dtype, n
     if n_genes is not None and size >= n_genes:
         return None
     return size
-
-
-def _to_torch_csr(W, dtype, device):
-    return torch.sparse_csr_tensor(
-        torch.tensor(W.indptr, dtype=torch.long, device=device),
-        torch.tensor(W.indices, dtype=torch.long, device=device),
-        torch.tensor(W.data, dtype=dtype, device=device),
-        size=W.shape,
-        device=device,
-    )
 
 
 # Temporaries created while centering are bounded to about this many elements per chunk

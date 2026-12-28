@@ -16,6 +16,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
     warn_unstandardized_none_model,
 )
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_compressed
 
 from ._ccc_scoring import (
     _metabolite_gene_pair_table,
@@ -667,8 +668,11 @@ def run_ct_cell_communication_analysis(
             return out
 
         def csr(blocks_coo):
-            """CSR blocks: the CPU products are several times faster than with COO."""
-            return [block.to_sparse_csr() for block in blocks_coo]
+            """CSR blocks: the CPU products are several times faster than with COO.
+
+            Devices without sparse CSR support (MPS) keep the COO blocks.
+            """
+            return [to_compressed(block) for block in blocks_coo]
 
         blocks_csr = csr(blocks)
 

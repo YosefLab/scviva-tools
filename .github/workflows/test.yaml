@@ -79,13 +79,24 @@ jobs:
         run: uvx hatch env create ${{ matrix.env.name }}
       - name: List all installed package versions
         run: uvx hatch run ${{ matrix.env.name }}:uv pip list
+      # numba compiles pynndescent/umap/scanpy kernels on first use, which takes minutes under
+      # coverage. The compiled code is reusable as long as the installed packages are the ones
+      # in the uv cache, so it is keyed on the same files as that cache.
+      - name: Cache numba JIT output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/numba-jit
+          key: numba-jit-${{ runner.os }}-${{ matrix.env.python }}-${{ hashFiles('pyproject.toml', '.github/constraints-ci.txt') }}
       - name: Run tests using hatch
         env:
           MPLBACKEND: agg
           PLATFORM: ${{ matrix.os }}
           DISPLAY: :42
           COLUMNS: 120
-        run: uvx hatch run ${{ matrix.env.name }}:run-cov -v --color=yes
+          NUMBA_CACHE_DIR: ${{ runner.temp }}/numba-jit
+          # sys.monitoring-based tracer: far less overhead in third-party code than the default.
+          COVERAGE_CORE: sysmon
+        run: uvx hatch run ${{ matrix.env.name }}:run-cov -v --color=yes --durations=25
       - name: Generate coverage report
         run: |
           test -f .coverage || uvx hatch run ${{ matrix.env.name }}:cov-combine

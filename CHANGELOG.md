@@ -22,6 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over posterior draws. `compute_signature_scores` gains `covariates` for the same adjustment.
   New tutorial: `Visium_colon_DestVI_VISION` (Visium mouse colon, with leakage controls,
   replication between sections and posterior draws).
+- **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
+  imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
+  {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
+  the Tabula Sapiens `RNAStereoscope` references of the
+  [scvi-tools organization](https://huggingface.co/scvi-tools) on Hugging Face.
+    - {class}`scviva.hub.HubModel` is a {class}`scvi.hub.HubModel` that loads a repository
+      recorded under `scvi.model` or `scvi.external` with the scviva-tools class of the same name
+      (`hub_model.model` is then, for example, a {class}`scviva.external.RNAStereoscope`), also
+      from a checkpoint saved by scvi-tools. Every other model is loaded as by scvi-tools: the
+      `CondSCVI` references of DestVI stay {class}`scvi.model.CondSCVI`.
+    - {meth}`scviva.hub.HubMetadata.from_dir` and {meth}`scviva.hub.HubModelCardHelper.from_dir`
+      record `scviva.model` or `scviva.external` as the parent module of an uploaded scviva-tools
+      model; such a repository also loads with {class}`scvi.hub.HubModel` where scviva-tools is
+      installed. `HubModel.push_to_huggingface_hub` adds scviva-tools models other than
+      Stereoscope to no collection (scvi-tools would file `SCVIVA` under scVI).
 - **Harreman: DestVI posterior draws for cell type-aware communication.**
   {meth}`~scviva.model.DestVI.sample_expression_for_ct` samples the counts of every spot
   attributed to each cell type: a multinomial split of the observed counts with the
@@ -38,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- {meth}`scviva.model.DestVI.from_rna_model` accepts spatial data with a subset of the genes of
+  the reference `CondSCVI` model, in any order (0.1.9 raised a `ValueError`). Genes are matched
+  by name and the softmax of the reference decoder is restricted to the genes of the spatial
+  data, which renormalizes the reference expression profiles over the measured genes; no gene
+  is zero-filled. Pretrained scvi-hub references therefore work on spatial data that lacks some
+  of their genes. Genes absent from the reference still raise a `ValueError`.
+  `scviva.utils.match_reference_genes` loses its `allow_subset` argument.
 - Harreman, deconvolved data: the neighbours are searched among the spots and every spot edge
   connects all the observations of the two spots, so `n_neighbors` counts neighbouring spots.
   The search on the observations spent the slots on the observations of the same spot (identical
@@ -72,6 +94,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `gene_likelihood` is now checked. {class}`~scviva.model.SCVIVA` failed in `train()` with an
+  `UnboundLocalError` for `"negative_binomial"`, {class}`~scviva.model.ResolVI` silently trained
+  a negative binomial for any value other than `"poisson"` (including `"zinb"`), and
+  {class}`~scviva.model.GIMVI` failed with a `TypeError` for an unknown entry of
+  `generative_distributions`. All three now accept `"negative_binomial"` as an alias for `"nb"`
+  and raise a `ValueError` for unsupported values (see scvi-tools#4170).
+- **Harreman on Apple Silicon (MPS):** local autocorrelation and correlation, module scores, and
+  cell communication and interacting cell scores (cell type-aware or not) failed on MPS, which
+  `device="auto"` selects on a Mac: MPS cannot hold sparse CSR tensors
+  (`Could not run 'new_compressed_tensor' from the 'mps:0' device`). The spatial weights are
+  held as sparse COO on devices without CSR support (`scviva.utils._device.to_torch_sparse`,
+  which checks the device once rather than the torch version). Results match CPU to float32
+  precision.
+- **VISION on MPS:** signature scoring holds the expression matrix dense only while it fits
+  in a quarter of the MPS memory limit (dense is ~25-35% faster there), and as sparse COO
+  beyond that, instead of always making it dense, which could exhaust memory on large data.
+- **resolVI trained on MPS:** `get_latent_representation`, `get_normalized_expression`,
+  `predict` and `get_neighbor_abundance` failed with a device mismatch. They chose their device
+  with scvi-tools' `"auto"`, which never selects MPS, so the minibatches went to CPU while the
+  module (and Pyro's stored priors) stayed on MPS. They now run on the device the model is on.
 - **torch 2.16:** `import scviva` failed with `AttributeError: module 'torch.jit' has no attribute
   'script'`, because torch 2.16 removed `torch.jit.script` and every released pyro reads it at
   import time. `scviva` now restores it as a no-op before pyro is imported (neither scviva nor
