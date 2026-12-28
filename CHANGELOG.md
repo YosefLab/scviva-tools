@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **AMICI: `scviva.external.AMICI`**, a port of the cell-cell interaction model of
+  [Hong, Desai et al. (2025)](https://github.com/azizilab/amici): multi-head cross-attention from
+  each cell to its neighbors of other cell types, with distance-dependent scores. It has the
+  attention patterns, neighbor ablation scores, interaction matrix, counterfactual attention and
+  length scales of the original code, its test for segmentation artifacts, and the plots
+  `scviva.pl.amici.plot_sender_genes` and `plot_length_scales`. AMICI is patent pending, see its
+  user guide.
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them

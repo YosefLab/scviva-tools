@@ -9,6 +9,7 @@ scviva
 gimvi
 stereoscope
 tangram
+amici
 diagvi
 harreman
 vision

@@ -2,13 +2,15 @@
 
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
-Provides seven spatial transcriptomics models and tools as first-class citizens:
+Provides eight spatial transcriptomics models and tools as first-class citizens:
+
 - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
 - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
 - **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
 - **GIMVI** — joint imputation of missing genes across paired scRNA-seq and spatial data (Lopez et al., 2019)
 - **Stereoscope** — probabilistic cell-type deconvolution of spatial spots (Andersson et al., 2020)
 - **Tangram** — mapping scRNA-seq data onto spatial coordinates (Biancalani et al., 2021)
+- **AMICI** — cell-cell interactions, their length scales and target genes from cross-attention between neighboring cells (Hong, Desai et al., 2025). AMICI is patent pending, see its [user guide](docs/user_guide/models/amici.md)
 - **Harreman** — metabolic exchange and cell-cell communication inference for spatial data (Etxezarreta-Arrastoa et al., 2025), integrating outputs from DestVI, ResolVI, and SCVIVA
 
 See [docs/user_guide/models](docs/user_guide/models) for a full description of each model, and
@@ -54,7 +56,7 @@ model = scviva.ResolVI(adata)
 model.train()
 ```
 
-Models beyond scVIVA/DestVI/ResolVI (GIMVI, Stereoscope, Tangram) live under `scviva.external`,
+Models beyond scVIVA/DestVI/ResolVI (GIMVI, Stereoscope, Tangram, AMICI) live under `scviva.external`,
 e.g. `scviva.external.Tangram`.
 
 ### Downstream tools (`scviva.tl` / `scviva.pl`)

@@ -30,10 +30,12 @@ import scviva
    :toctree: reference/
    :nosignatures:
 
+   external.AMICI
    external.DIAGVI
    external.RNAStereoscope
    external.SpatialStereoscope
    external.Tangram
+   external.amici.AttentionPenaltyMonitor
 ```
 
 ## Model hub
@@ -268,6 +270,8 @@ object's AnnData.
    pl.vision.plot_signature_for_selection
    pl.vision.plot_selection_histplot
    pl.plot_cell_type_map
+   pl.amici.plot_sender_genes
+   pl.amici.plot_length_scales
    pl.scviva_de.plot_niche_de_decision_boundary
    pl.scviva_de.plot_connectivity_distribution
 ```
