@@ -18,6 +18,7 @@ The limitations of NOLAN include:
 ```{topic} Tutorials:
 
 -   {doc}`/tutorials/NOLAN_tutorial`
+-   {doc}`/tutorials/NOLAN_downstream_tutorial`
 ```
 
 ```{topic} External links:
@@ -59,6 +60,25 @@ scviva.tl.nolan.predict_niches(new_adata, model)
 Pass complete slides: a subset of the cells changes the neighborhoods. The fitted radii are kept; pass `radius` if the coordinates are in other units. Transfer across gene panels or technologies has not been shown.
 
 Models are saved with `model.save("nolan.joblib")` and loaded with `scviva.tl.Nolan.load("nolan.joblib")`. Load only files you trust, since joblib files can execute code.
+
+For a SpatialData object, pass its table, e.g. `find_niches(sdata["table"], ...)`; the niches are written to the table. The coordinates must be in `obsm` of the table.
+
+## Plots
+
+```python
+import scanpy as sc
+
+# Niches in the tissue; the y-axis points downwards, like in an image
+sc.pl.spatial(adata, color="nolan_niche", spot_size=30)
+# Cell types of every niche
+scviva.pl.nolan.niche_composition(adata, "cell_type")
+# Abundance of the niches in every slide
+scviva.pl.nolan.niche_composition(adata, "slide", normalize="category", kind="bar")
+# Niches that touch each other, as pie charts of their cell types
+scviva.pl.nolan.niche_graph(adata, category_key="cell_type")
+```
+
+`spot_size` is the diameter of the drawn cells, in coordinate units.
 
 ## Choosing parameters
 

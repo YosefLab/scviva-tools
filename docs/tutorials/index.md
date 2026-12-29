@@ -15,5 +15,6 @@ DiagVI_spatial_proteomics
 Visium_colon_Harreman_pipeline
 Vision_tutorial
 NOLAN_tutorial
+NOLAN_downstream_tutorial
 preprocessing
 ```

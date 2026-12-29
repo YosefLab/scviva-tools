@@ -12,6 +12,7 @@ on:
           - DiagVI_spatial_proteomics.ipynb
           - DiagVI_spatial_transcriptomics.ipynb
           - NOLAN_tutorial.ipynb
+          - NOLAN_downstream_tutorial.ipynb
           - Visium_colon_Harreman_pipeline.ipynb
           - cell2location_lymph_node_spatial_tutorial.ipynb
           - gimvi_tutorial.ipynb

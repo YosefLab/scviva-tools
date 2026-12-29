@@ -272,6 +272,8 @@ object's AnnData.
    :toctree: reference/
    :nosignatures:
 
+   pl.nolan.niche_composition
+   pl.nolan.niche_graph
    pl.harreman.local_correlation_plot
    pl.harreman.average_local_correlation_plot
    pl.harreman.module_score_correlation_plot

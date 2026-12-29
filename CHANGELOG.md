@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   {func}`scviva.tools.nolan.predict_niches` labels new slides with a fitted model. The earlier
   `recipe="retained"` of NicheExplorer is not included, and models saved with the `nolan`
   package cannot be loaded. `threadpoolctl` (already required by scikit-learn) is now a direct
-  dependency.
+  dependency. {func}`scviva.pl.nolan.niche_composition` and {func}`scviva.pl.nolan.niche_graph`
+  plot what the niches consist of, how abundant they are per slide, and which of them touch.
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
