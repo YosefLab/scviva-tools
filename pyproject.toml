@@ -30,6 +30,7 @@ dependencies = [
   "anndata",
   "joblib",
   "lightning>=2.4",
+  "numba>=0.63",
   "numpy",
   "pandas",
   "pyro-ppl",
@@ -69,7 +70,6 @@ optional-dependencies.rapids-cuda13 = [
 optional-dependencies.spatial = [
   "geomloss",
   "igraph",
-  "numba",
   "pooch",
   "pynndescent",
   "seaborn",
