@@ -27,20 +27,21 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-  "anndata>=0.11",
+  "anndata",
   "joblib",
-  "lightning>=2",
-  "numpy>=2",
-  "pandas>=2",
-  "pyro-ppl>=1.8",
-  "rich>=12",
-  "scanpy[skmisc]>=1.11",
-  "scikit-learn>=1.4",
-  "scipy>=1.12",
+  "lightning>=2.4",
+  "numpy",
+  "pandas",
+  "pyro-ppl",
+  "rich",
+  "scanpy[skmisc]",
+  "scikit-learn",
+  "scipy",
   "scvi-tools>=1.5",
+  "sparse>=0.16",
   "statsmodels",
-  "torch>=2",
-  "tqdm>=4.60",
+  "torch",
+  "tqdm",
 ]
 optional-dependencies.all = [ "scviva-tools[rapids,spatial,tutorials]" ]
 optional-dependencies.cuda = [ "mlx[cuda]", "torchaudio", "torchvision" ]
@@ -72,8 +73,8 @@ optional-dependencies.spatial = [
   "pooch",
   "pynndescent",
   "seaborn",
-  "spatialdata>=0.2",
-  "squidpy>=1.4",
+  "spatialdata",
+  "squidpy",
   "torch-geometric",
 ]
 optional-dependencies.tpu = [ "torch-xla[tpu]" ]
@@ -90,24 +91,24 @@ optional-dependencies.tutorials = [
   "scrublet",
   "scviva-tools[spatial]",
   "seaborn",
-  "umap-learn>=0.5",
+  "umap-learn",
 ]
 # ete3 (trees for the Harreman `compute_knn_graph(tree=...)`) imports the stdlib `cgi` module,
 # removed in Python 3.13: it does not import there.
-optional-dependencies.vision = [ "biopython>=1.79", "ete3; python_version<'3.13'" ]
+optional-dependencies.vision = [ "biopython", "ete3; python_version<'3.13'" ]
 urls."Bug Tracker" = "https://github.com/YosefLab/scviva-tools/issues"
 urls.Documentation = "https://github.com/YosefLab/scviva-tools"
 urls.Source = "https://github.com/YosefLab/scviva-tools"
 
 [dependency-groups]
-dev = [ "pre-commit", "twine>=4.0.2" ]
+dev = [ "pre-commit", "twine" ]
 test = [ "coverage", "huggingface-hub", "pytest>=7", "pytest-cov", "pytest-pretty" ]
 doc = [
   "ipykernel",
   "ipython",
   "pooch",
   "scverse-doc[full]>=0.4",
-  "sphinx>=9.1",
+  "sphinx",
   "sphinx-autodoc-typehints",
   "sphinxcontrib-bibtex",
   "torch-geometric",
