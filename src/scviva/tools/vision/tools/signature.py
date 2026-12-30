@@ -519,12 +519,29 @@ def compute_obs_df_scores(adata: AnnData) -> pd.DataFrame:
     return res
 
 
+def _residualize(scores: np.ndarray, covariates: np.ndarray | None) -> np.ndarray:
+    """Least-squares residuals of each column of ``scores`` on ``covariates`` plus an intercept."""
+    if covariates is None:
+        return scores
+    covariates = np.asarray(covariates, dtype=np.float64)
+    if covariates.ndim != 2 or covariates.shape[0] != scores.shape[0]:
+        raise ValueError(
+            f"covariates must have shape (n_cells, n_covariates), got {covariates.shape} "
+            f"for {scores.shape[0]} cells."
+        )
+    design = np.column_stack([np.ones(len(covariates)), covariates])
+    scores = np.asarray(scores, dtype=np.float64)
+    coef, *_ = np.linalg.lstsq(design, scores, rcond=None)
+    return scores - design @ coef
+
+
 def compute_signature_scores(
     adata: AnnData,
     norm_data_key: Literal["use_raw"] | str | None,
     signature_varm_key: str,
     sig_norm_method: str = "znorm_columns",
     random_state: int = 0,
+    covariates: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Compute Geary's C spatial/graph autocorrelation for all signatures.
 
@@ -560,6 +577,13 @@ def compute_signature_scores(
     random_state : int, optional
         Seed forwarded to :func:`generate_permutations_null` for the random
         background signature generation, by default 0.
+    covariates : np.ndarray of shape (n_cells, n_covariates), optional
+        Per-cell covariates regressed out (least squares, with an intercept) of
+        every signature score, real and random background alike, before the
+        rank transform. The test then asks whether the part of a signature not
+        explained by the covariates is more autocorrelated than the same part of
+        random gene sets. ``adata.obsm["vision_signatures"]`` keeps the
+        unadjusted scores.
 
     Returns
     -------
@@ -576,7 +600,7 @@ def compute_signature_scores(
     weights = weights.tocsr()
     # Rank-transform scores per signature (matches R VISION's colRanks with
     # ties.method="average")
-    df_ranked = _rank_cols(df.to_numpy())  # returns (n_sigs, n_cells)
+    df_ranked = _rank_cols(_residualize(df.to_numpy(), covariates))  # (n_sigs, n_cells)
     gearys_c = _gearys_c(weights, df_ranked)
     c_prime = 1 - gearys_c
 
@@ -620,7 +644,7 @@ def compute_signature_scores(
         # find the real signatures, not the transient random background set.
         adata.uns["signature_varm_key"] = signature_varm_key
 
-    random_df_ranked = _rank_cols(random_df.to_numpy())  # returns (n_sigs, n_cells)
+    random_df_ranked = _rank_cols(_residualize(random_df.to_numpy(), covariates))
     random_gearys_c = _gearys_c(weights, random_df_ranked)
     random_c_prime = 1 - random_gearys_c
 
