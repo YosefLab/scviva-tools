@@ -38,7 +38,12 @@ from scvi.model.base._de_core import _de_core
 from scvi.utils import de_dsp, setup_anndata_dsp, unsupported_if_adata_minified
 
 from scviva._constants import SCVIVA_REGISTRY_KEYS
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
+from scviva.model.base import (
+    SpatialBaseModel,
+    SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
+    SpatialPredictiveMixin,
+)
 from scviva.model.utils._scviva_de import _niche_de_core
 from scviva.module._nichevae import nicheVAE
 from scviva.utils import spatial_knn
@@ -64,6 +69,7 @@ logger = logging.getLogger(__name__)
 class SCVIVA(
     SpatialPredictiveMixin,
     SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
     EmbeddingMixin,
     RNASeqMixin,
     VAEMixin,
