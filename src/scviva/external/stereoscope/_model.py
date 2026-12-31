@@ -18,6 +18,7 @@ from scvi.utils._docstrings import devices_dsp
 
 from scviva.external.stereoscope._module import RNADeconv, SpatialDeconv
 from scviva.model.base._deconvolution_mixin import SpatialDeconvolutionMixin
+from scviva.model.base._niche_mixin import SpatialNicheMixin
 from scviva.model.base._spatial_base import SpatialBaseModel
 from scviva.utils._genes import match_reference_genes
 
@@ -159,7 +160,9 @@ class RNAStereoscope(UnsupervisedTrainingMixin, SpatialBaseModel):
         cls.register_manager(adata_manager)
 
 
-class SpatialStereoscope(SpatialDeconvolutionMixin, UnsupervisedTrainingMixin, SpatialBaseModel):
+class SpatialStereoscope(
+    SpatialDeconvolutionMixin, SpatialNicheMixin, UnsupervisedTrainingMixin, SpatialBaseModel
+):
     """Reimplementation of Stereoscope for the spatial component :cite:p:`Andersson20`.
 
     Deconvolves spatial transcriptomics spots into cell type proportions using

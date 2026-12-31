@@ -38,7 +38,12 @@ from scvi.model.base._de_core import _de_core
 from scvi.utils import de_dsp, setup_anndata_dsp, unsupported_if_adata_minified
 
 from scviva._constants import SCVIVA_REGISTRY_KEYS
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
+from scviva.model.base import (
+    SpatialBaseModel,
+    SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
+    SpatialPredictiveMixin,
+)
 from scviva.model.utils._scviva_de import _niche_de_core
 from scviva.module._nichevae import nicheVAE
 from scviva.utils import spatial_knn
@@ -64,6 +69,7 @@ logger = logging.getLogger(__name__)
 class SCVIVA(
     SpatialPredictiveMixin,
     SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
     EmbeddingMixin,
     RNASeqMixin,
     VAEMixin,
@@ -267,8 +273,8 @@ class SCVIVA(
         Returns the precomputed ``niche_composition`` stored in ``adata.obsm``
         during :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
 
-        Unlike the :class:`~scviva.model.base.SpatialPredictiveMixin` default (used by
-        ResolVI), this is the *observed* composition, not a posterior quantity. It is
+        Unlike :meth:`scviva.model.ResolVI.get_neighbor_abundance`, this is the *observed*
+        composition, not a posterior quantity. It is
         deterministic, so multi-sample / no-mean modes are not supported.
 
         Parameters
@@ -280,12 +286,12 @@ class SCVIVA(
         return_numpy
             Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
         n_samples
-            Must be ``1``. Present only for API compatibility with the mixin; the
+            Must be ``1``. Present only for API compatibility with ResolVI; the
             observed composition has no posterior to sample.
         return_mean
-            Must be ``True``. Present only for API compatibility with the mixin.
+            Must be ``True``. Present only for API compatibility with ResolVI.
         **kwargs
-            Present only for API compatibility with the mixin. Unused.
+            Present only for API compatibility with ResolVI. Unused.
 
         Returns
         -------
