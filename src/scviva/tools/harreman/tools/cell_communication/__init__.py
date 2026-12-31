@@ -36,7 +36,11 @@ from ._gene_filtering import (
     perform_feature_elimination,
 )
 from ._metabolite_scoring import compute_metabolite_cs, compute_metabolite_cs_ct
-from ._posterior import compute_ct_cell_communication_posterior, rubin_z
+from ._posterior import (
+    compute_cell_communication_posterior,
+    compute_ct_cell_communication_posterior,
+    rubin_z,
+)
 from ._stats import compute_max_cs, compute_max_cs_gp, flatten
 
 __all__ = [
@@ -44,6 +48,7 @@ __all__ = [
     "center_ct_counts_torch",
     "cohens_d",
     "compute_cell_communication",
+    "compute_cell_communication_posterior",
     "compute_ct_cell_communication",
     "compute_ct_cell_communication_posterior",
     "compute_ct_interacting_cell_scores",
