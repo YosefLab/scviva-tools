@@ -1,5 +1,9 @@
 # tests/base/test_spatial_base.py
+import sys
+import types
+
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 from scvi.data import AnnDataManager
@@ -57,3 +61,34 @@ def test_get_latent_cpu_not_implemented_on_base(minimal_model):
     NotImplementedError on the minimal model (no module.inference)."""
     with pytest.raises((NotImplementedError, AttributeError)):
         minimal_model.get_latent_representation()
+
+
+@pytest.fixture
+def sdata_two_regions(monkeypatch):
+    """Mapping that stands in for a SpatialData object with a table covering two regions."""
+    monkeypatch.setitem(sys.modules, "spatialdata", types.ModuleType("spatialdata"))
+    adata = _make_spatial_adata()
+    adata.obs["section"] = pd.Categorical(np.repeat(["a", "b"], [50, 30]))
+    adata.uns["spatialdata_attrs"] = {"region_key": "section"}
+    return {"table": adata}
+
+
+@pytest.mark.parametrize(("region", "n_obs"), [(None, 80), ("a", 50)])
+def test_from_spatialdata(sdata_two_regions, region, n_obs):
+    model = _MinimalSpatialModel.from_spatialdata(
+        sdata_two_regions, region=region, setup_kwargs={"layer": "counts"}
+    )
+    assert model.adata.n_obs == n_obs
+    assert model.adata_manager.data_registry["X"].attr_key == "counts"
+    if region is not None:
+        assert (model.adata.obs["section"] == region).all()
+
+
+@pytest.mark.parametrize(("region", "n_obs"), [(None, 80), ("a", 50)])
+def test_setup_spatialdata_returns_registered_adata(sdata_two_regions, region, n_obs):
+    """The registered AnnData is a copy with ``region``, so it must reach the caller."""
+    adata = _MinimalSpatialModel.setup_spatialdata(
+        sdata_two_regions, region=region, layer="counts"
+    )
+    assert adata.n_obs == n_obs
+    assert _MinimalSpatialModel(adata).adata is adata
