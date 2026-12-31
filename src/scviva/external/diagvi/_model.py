@@ -1146,7 +1146,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         if adatas is not None:
             for name, adata in adatas.items():
                 loaded_adatas[name] = adata
-                var_names_dict[name] = adata.var_names
+                var_names_dict.setdefault(name, adata.var_names)
 
         missing = [name for name, adata in loaded_adatas.items() if adata is None]
         if missing:
@@ -1165,7 +1165,7 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
             if not np.array_equal(saved_var_names, user_var_names):
                 warnings.warn(
                     "var_names for adata passed in does not match var_names of adata "
-                    "used to train the model. For valid results, the vars need to be the"
+                    "used to train the model. For valid results, the vars need to be the "
                     "same and in the same order as the adata used to train the model.",
                     UserWarning,
                     stacklevel=settings.warnings_stacklevel,

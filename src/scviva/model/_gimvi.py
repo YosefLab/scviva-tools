@@ -175,7 +175,7 @@ class GIMVI(SpatialBaseModel):
         table_key: str = "table",
         region: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> AnnData:
         """Register the *spatial* adata component from a SpatialData object.
 
         Calls :meth:`setup_anndata` on the extracted table. The scRNA-seq
@@ -191,8 +191,12 @@ class GIMVI(SpatialBaseModel):
             Region name to subset (stored in ``sdata[table_key].obs``).
         **kwargs
             Passed to :meth:`setup_anndata`.
+
+        Returns
+        -------
+        The registered spatial AnnData, to construct the model with.
         """
-        super().setup_spatialdata(sdata, table_key=table_key, region=region, **kwargs)
+        return super().setup_spatialdata(sdata, table_key=table_key, region=region, **kwargs)
 
     # ------------------------------------------------------------------ #
     # Training

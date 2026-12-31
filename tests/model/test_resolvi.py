@@ -50,8 +50,7 @@ def test_resolvi_train(resolvi_adata):
 
 
 def test_resolvi_compute_neighbors(resolvi_adata):
-    """compute_neighbors (squidpy backend) populates index/distance obsm keys."""
-    pytest.importorskip("squidpy")
+    """compute_neighbors populates index/distance obsm keys."""
     ResolVI.setup_anndata(resolvi_adata)
     model = ResolVI(resolvi_adata)
     model.compute_neighbors(resolvi_adata, spatial_key="spatial", n_neighs=5)
@@ -65,7 +64,6 @@ def test_resolvi_neighbor_abundance():
 
     Uses a fresh adata (not the shared fixture) to avoid mutation from
     test_resolvi_compute_neighbors, which replaces index_neighbor with n_neighs=5.
-    compute_dataset_dependent_priors requires n_neighbors >= 6.
     """
     adata = _prepare_adata_with_neighbors(n_neighs=10)
     ResolVI.setup_anndata(adata, labels_key="labels")
@@ -83,7 +81,7 @@ def test_resolvi_train_validation_unsupported():
     # the hardcoded `train_size=1.0`), and `early_stopping` has no validation set to monitor.
     # Both must now raise a clear ValueError, while the supported settings still train.
     # Fresh adata (not the shared fixture): test_resolvi_compute_neighbors mutates it to
-    # n_neighs=5, and compute_dataset_dependent_priors requires n_neighbors >= 6.
+    # n_neighs=5.
     adata = _prepare_adata_with_neighbors()
     ResolVI.setup_anndata(adata)
     model = ResolVI(adata)
@@ -97,7 +95,7 @@ def test_resolvi_train_validation_unsupported():
 
 def test_resolvi_normalized_expression_gene_list():
     # Fresh adata (not the shared fixture): test_resolvi_compute_neighbors mutates it to
-    # n_neighs=5, and compute_dataset_dependent_priors requires n_neighbors >= 6.
+    # n_neighs=5.
     # Few cells: the importance estimator samples cell by cell, which dominates the runtime.
     adata = _prepare_adata_with_neighbors(batch_size=50)
     ResolVI.setup_anndata(adata, size_factor_key="cell_area")
@@ -284,6 +282,41 @@ def test_resolvi_prepare_data_recomputes_legacy_cache():
     assert adata.uns["_resolvi_prepare_data_config"]["neighbor_algorithm_version"] == 3
 
 
+@pytest.mark.parametrize("batch_key", [None, "batch"])
+def test_resolvi_compute_neighbors_matches_prepare_data(batch_key, monkeypatch):
+    """compute_neighbors gives the neighbors of setup_anndata, which then keeps them."""
+    # Same backend for both: cuML's float32 distances can swap neighbors at similar distances.
+    monkeypatch.setitem(sys.modules, "rapids_singlecell", None)
+    k = 7
+    adata = synthetic_iid()
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    expected = adata.copy()
+    ResolVI.setup_anndata(expected, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": k})
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial", n_neighs=k, sample_key=batch_key)
+    for key in ("index_neighbor", "distance_neighbor"):
+        np.testing.assert_allclose(adata.obsm[key], expected.obsm[key], rtol=1e-4)
+
+    ResolVI.setup_anndata(adata, batch_key=batch_key)
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, k)
+
+    # explicit prepare_data_kwargs win over compute_neighbors
+    ResolVI.setup_anndata(adata, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": 9})
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, 9)
+
+    # compute_neighbors after setup_anndata is not mistaken for its cached neighbors
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial", n_neighs=k)
+    ResolVI.setup_anndata(adata, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": 9})
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, 9)
+
+
+def test_resolvi_warns_on_neighbors_across_batches():
+    adata = synthetic_iid()
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial")
+    with pytest.warns(UserWarning, match="cross batches"):
+        ResolVI.setup_anndata(adata, batch_key="batch")
+
+
 # Ported from scvi-tools `tests/external/resolvi/test_resolvi.py` (main, 2026-12-14): save/load
 # and scArches coverage that otherwise lived only in the upstream regression tests, which skip
 # once scvi-tools no longer ships resolVI (1.6).
@@ -375,3 +408,26 @@ def test_resolvi_unsupported_gene_likelihood_raises(gene_likelihood):
     ResolVI.setup_anndata(adata)
     with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
         ResolVI(adata, gene_likelihood=gene_likelihood)
+
+
+def test_resolvi_panel_below_50_genes():
+    """The default background prior is finite for small panels (it averaged over zero genes)."""
+    adata = synthetic_iid(n_genes=30)
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata)
+    assert np.isfinite(model.compute_dataset_dependent_priors()["background_ratio"])
+    model.train(max_epochs=1)
+    assert np.isfinite(model.get_latent_representation()).all()
+
+
+@pytest.mark.parametrize("n_neighbors", [1, 5])
+def test_resolvi_few_neighbors(n_neighbors):
+    """The distance prior falls back to the farthest neighbor with fewer than 6 of them."""
+    adata = _prepare_adata_with_neighbors(n_neighs=n_neighbors, batch_size=50)
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata)
+    expected = np.median(adata.obsm["distance_neighbor"].max(axis=1))
+    assert model.compute_dataset_dependent_priors()["median_distance"] == pytest.approx(expected)
+    model.train(max_epochs=1)
+    assert model.is_trained
