@@ -189,6 +189,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Recompute parametric cell-type-aware results.
 - `DIAGVI.save(save_anndata=False)` no longer writes the training data into `model.pt`. Files
   saved by earlier versions contain it; load and save them again before sharing them.
+- `get_proportions_df(adata)` and `plot_cell_type_map(adata)` of DestVI and Stereoscope ignored
+  `adata` and used the proportions of the training spots for any data. They now raise a
+  `ValueError` if the `obs_names` differ from those of the training spots.
 
 ## [0.1.9] - 2026-12-08
 

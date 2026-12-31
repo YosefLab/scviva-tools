@@ -273,8 +273,8 @@ class SCVIVA(
         Returns the precomputed ``niche_composition`` stored in ``adata.obsm``
         during :meth:`~scviva.model.SCVIVA.preprocessing_anndata`.
 
-        Unlike the :class:`~scviva.model.base.SpatialPredictiveMixin` default (used by
-        ResolVI), this is the *observed* composition, not a posterior quantity. It is
+        Unlike :meth:`scviva.model.ResolVI.get_neighbor_abundance`, this is the *observed*
+        composition, not a posterior quantity. It is
         deterministic, so multi-sample / no-mean modes are not supported.
 
         Parameters
@@ -286,12 +286,12 @@ class SCVIVA(
         return_numpy
             Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
         n_samples
-            Must be ``1``. Present only for API compatibility with the mixin; the
+            Must be ``1``. Present only for API compatibility with ResolVI; the
             observed composition has no posterior to sample.
         return_mean
-            Must be ``True``. Present only for API compatibility with the mixin.
+            Must be ``True``. Present only for API compatibility with ResolVI.
         **kwargs
-            Present only for API compatibility with the mixin. Unused.
+            Present only for API compatibility with ResolVI. Unused.
 
         Returns
         -------
