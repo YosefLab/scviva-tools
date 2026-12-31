@@ -15,6 +15,7 @@ class SpatialDeconvolutionMixin:
     Applied to: DestVI, SpatialStereoscope.
 
     Requires the model to implement:
+
     - ``self.cell_type_mapping``: np.ndarray of cell type label strings
     - ``self.get_proportions()``: the proportions of the spots the model was trained on, as a
       DataFrame or array of shape (n_spots, n_cell_types). They are parameters of the model or
