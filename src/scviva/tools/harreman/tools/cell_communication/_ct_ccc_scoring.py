@@ -13,6 +13,7 @@ from tqdm import tqdm
 from scviva.tools.harreman.hotspot import models
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
+    warn_imputed_point_estimates,
     warn_unstandardized_none_model,
 )
 from scviva.utils import resolve_device, stats_dtype
@@ -191,6 +192,9 @@ def compute_ct_cell_communication(
         "compute_ct_cell_communication",
         layer_key_p_test,
         layer_key_np_test,
+    )
+    warn_imputed_point_estimates(
+        adata, test, layer_key_p_test, layer_key_np_test, "compute_ct_cell_communication"
     )
     adata.uns["ct_ccc_results"] = {}
     adata.uns["layer_key_p_test"] = layer_key_p_test

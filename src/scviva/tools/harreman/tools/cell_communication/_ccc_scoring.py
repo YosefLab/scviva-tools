@@ -14,6 +14,7 @@ from scviva.tools.harreman._constants import HARREMAN_DENOISED_LAYER
 from scviva.tools.harreman.preprocessing.anndata import (
     counts_from_anndata_for_genes,
     library_size_from_obs,
+    warn_imputed_point_estimates,
     warn_restricted_num_umi,
     warn_unstandardized_none_model,
 )
@@ -372,6 +373,9 @@ def compute_cell_communication(
         "compute_cell_communication",
         layer_key_p_test,
         layer_key_np_test,
+    )
+    warn_imputed_point_estimates(
+        adata, test, layer_key_p_test, layer_key_np_test, "compute_cell_communication"
     )
     adata.uns["ccc_results"] = {}
     adata.uns["layer_key_p_test"] = layer_key_p_test

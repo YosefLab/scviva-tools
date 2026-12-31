@@ -35,6 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
   tests every draw with the same permutations and combines them with Rubin's rules (or as an
   exact permutation test of the draw-averaged score).
+- **Harreman: genes imputed by gimVI, with posterior draws.**
+  {meth}`~scviva.model.GIMVI.sample_imputed_counts` draws counts of the spatial cells for genes
+  of the scRNA-seq reference, on the scale of the spatial counts (latent drawn from its posterior,
+  counts from the spatial likelihood). The dispersion is the one learned on the scRNA-seq batches:
+  with `dispersion="gene-batch"`, the spatial batches' dispersions of genes absent from the panel
+  are never trained. `scviva.tools.harreman.preprocessing.setup_adata_from_gimvi` builds the
+  spatial AnnData with the measured genes' counts and the imputed genes (expected counts in `X`,
+  integer posterior draws in `layers["posterior_draw_<d>"]`), for
+  `compute_cell_communication_posterior` and `compute_ct_cell_communication_posterior`.
+  `compute_cell_communication` and `compute_ct_cell_communication` warn when imputed genes are
+  tested on a single value. On MERFISH colon data with database genes held out and imputed from
+  the gut scRNA-seq reference, the expected counts called many false gene pairs (cell type-aware
+  false-positive rate 0.17 among pairs null with the measured genes; parametric precision 0.11),
+  while 10 count draws combined with Rubin's rules kept the false-positive rate at 0.03 (0.001
+  parametric), with precision 0.73 (0.68) and recall 0.40 instead of 0.76.
 - `scviva.tools.harreman.tools.compute_cell_communication_posterior`: the cell type-agnostic
   counterpart of `compute_ct_cell_communication_posterior`. It tests every posterior draw with
   the same permutations and combines each permutation side (Rubin's rules, or an exact

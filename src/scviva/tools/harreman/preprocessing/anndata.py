@@ -99,6 +99,38 @@ def warn_unstandardized_none_model(model, values, context):
     )
 
 
+def warn_imputed_point_estimates(adata, test, layer_key_p_test, layer_key_np_test, context):
+    """Warn when genes imputed by gimVI are tested on a single value instead of the draws.
+
+    ``adata.uns["gimvi_posterior"]`` (written by ``setup_adata_from_gimvi``) marks imputed genes.
+    Their expected counts are smooth functions of the latent, so a single layer understates
+    their uncertainty and the tests call many false gene pairs; the posterior draw layers are
+    meant to be tested and combined with the ``*_posterior`` functions.
+    """
+    info = adata.uns.get("gimvi_posterior")
+    if not info or not len(info.get("imputed_genes", [])):
+        return
+    used = []
+    if test in ("parametric", "both"):
+        used.append(layer_key_p_test)
+    if test in ("non-parametric", "both"):
+        used.append(layer_key_np_test)
+    draws = set(info.get("layers", []))
+    if all(layer in draws for layer in used):
+        return
+    import warnings
+
+    warnings.warn(
+        f"{context}: {len(info['imputed_genes'])} genes are imputed by gimVI and tested on a "
+        "single value (expected counts). These tests are anti-conservative: with held-out "
+        "genes, about a sixth of the cell type-aware gene pairs that are null with the measured "
+        "genes were called. Test the posterior draws with compute_cell_communication_posterior "
+        "or compute_ct_cell_communication_posterior instead.",
+        UserWarning,
+        skip_file_prefixes=(_SCVIVA_DIR,),
+    )
+
+
 def warn_restricted_num_umi(adata, context, genes_desc, stacklevel=3):
     """Warn that ``num_umi`` is the sum over a restricted set of analysed genes.
 

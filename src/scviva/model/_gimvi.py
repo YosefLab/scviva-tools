@@ -15,6 +15,7 @@ from scvi.data._compat import registry_from_setup_dict
 from scvi.data._constants import _MODEL_NAME_KEY, _SETUP_ARGS_KEY
 from scvi.data.fields import CategoricalObsField, LayerField
 from scvi.dataloaders import DataSplitter
+from scvi.distributions import NegativeBinomial, ZeroInflatedNegativeBinomial
 from scvi.model._utils import _init_library_size, parse_device_args
 from scvi.train import Trainer
 from scvi.train._config import merge_kwargs
@@ -431,6 +432,110 @@ class GIMVI(SpatialBaseModel):
             imputed_values.append(imputed_value)
 
         return imputed_values
+
+    @torch.inference_mode()
+    def sample_imputed_counts(
+        self,
+        adata_spatial: AnnData | None = None,
+        gene_list: list[str] | None = None,
+        n_samples: int = 1,
+        sample_latent: bool = True,
+        sample_counts: bool = True,
+        seed: int | None = None,
+        batch_size: int = 128,
+    ) -> np.ndarray:
+        """Sample counts of the spatial cells for genes of the scRNA-seq reference.
+
+        Encodes each spatial cell, decodes it with the spatial head and draws counts from the
+        spatial likelihood (``generative_distributions[1]``, ``"nb"`` by default) with mean
+        ``px_rate``: the expression frequencies normalized over the genes of the spatial data,
+        times the cell's observed library size over those genes. Values of genes absent from the
+        spatial data are therefore on the scale of the spatial counts.
+
+        The dispersion of the likelihood is the one learned on the scRNA-seq data: with
+        ``dispersion="gene-batch"`` (the default), the dispersions of the spatial batches get
+        gradients only from the genes of the spatial data, so for the other genes they keep their
+        random initial values; this method uses the mean dispersion over the scRNA-seq batches.
+
+        Parameters
+        ----------
+        adata_spatial
+            Spatial AnnData registered with :meth:`setup_anndata`. Defaults to the spatial
+            AnnData the model was trained on.
+        gene_list
+            Genes of the scRNA-seq reference to return (default: all of them).
+        n_samples
+            Number of draws.
+        sample_latent
+            Draw the latent of each cell from its posterior. If ``False``, use its posterior
+            mean (the variability then comes from the counts only).
+        sample_counts
+            Draw counts from the likelihood. If ``False``, return the rate ``px_rate`` (the
+            expected counts given the latent).
+        seed
+            Seed of the draws.
+        batch_size
+            Minibatch size.
+
+        Returns
+        -------
+        Array of shape ``(n_samples, n_cells, n_genes)`` (float32). Cells without counts on the
+        genes of the spatial data have no library size; their values are 0.
+        """
+        adata_spatial = self.adatas[1] if adata_spatial is None else adata_spatial
+        seq_genes = list(self.adatas[0].var_names)
+        if gene_list is None:
+            positions = np.arange(len(seq_genes))
+        else:
+            index = {g: i for i, g in enumerate(seq_genes)}
+            unknown = [g for g in gene_list if g not in index]
+            if unknown:
+                raise ValueError(f"Genes not in the scRNA-seq reference: {unknown[:10]}")
+            positions = np.array([index[g] for g in gene_list], dtype=int)
+        likelihood = self.module.gene_likelihoods[1]
+        n_seq_batches = self.adata_managers["seq"].summary_stats["n_batch"]
+        module_device = next(self.module.parameters()).device
+        if seed is not None:
+            torch.manual_seed(int(seed))
+        theta_seq = None
+        if self.module.dispersion == "gene-batch":
+            theta_seq = torch.exp(self.module.px_r[:, :n_seq_batches]).mean(1)
+        pos = torch.as_tensor(positions, device=module_device)
+
+        self.module.eval()
+        dl = self._make_scvi_dls([self.adatas[0], adata_spatial], batch_size=batch_size)[1]
+        out = np.zeros((n_samples, adata_spatial.n_obs, len(positions)), dtype=np.float32)
+        for d in range(n_samples):
+            start = 0
+            for tensors in dl:
+                x, batch_index, label = (t.to(module_device) for t in _unpack_tensors(tensors))
+                n = x.shape[0]
+                has_counts = x.sum(1) > 0
+                gen = self.module._run_forward(
+                    x, 1, batch_index, y=label, deterministic=not sample_latent, decode_mode=1
+                )
+                rate = gen["px_rate"][:, pos]
+                if sample_counts:
+                    if likelihood == "poisson":
+                        values = torch.poisson(rate.clamp(min=0))
+                    else:
+                        theta = gen["px_r"] if theta_seq is None else theta_seq
+                        theta = theta.expand(n, -1)[:, pos] if theta.dim() == 2 else theta[pos]
+                        if likelihood == "zinb":
+                            dist = ZeroInflatedNegativeBinomial(
+                                mu=rate.clamp(min=1e-12),
+                                theta=theta,
+                                zi_logits=gen["px_dropout"][:, pos],
+                            )
+                        else:
+                            dist = NegativeBinomial(mu=rate.clamp(min=1e-12), theta=theta)
+                        values = dist.sample()
+                else:
+                    values = rate
+                values = torch.where(has_counts[:, None], values, torch.zeros_like(values))
+                out[d, start : start + n] = values.float().cpu().numpy()
+                start += n
+        return out
 
     # ------------------------------------------------------------------ #
     # Save / Load

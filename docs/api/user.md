@@ -120,6 +120,8 @@ object's AnnData.
    tools.compute_gene_pairs
    tools.compute_cell_communication
    tools.compute_ct_cell_communication
+   tools.compute_cell_communication_posterior
+   tools.compute_ct_cell_communication_posterior
    tools.compute_interacting_cell_scores
    tools.compute_ct_interacting_cell_scores
    tools.select_significant_interactions
@@ -133,6 +135,8 @@ object's AnnData.
 
    preprocessing.extract_interaction_db
    preprocessing.setup_deconv_adata
+   preprocessing.setup_deconv_adata_from_destvi
+   preprocessing.setup_adata_from_gimvi
    preprocessing.read_h5ad
    preprocessing.write_h5ad
 
