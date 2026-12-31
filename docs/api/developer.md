@@ -13,6 +13,7 @@ Internal base classes and mixins used to build new scviva models.
 
    SpatialBaseModel
    SpatialNeighborhoodMixin
+   SpatialNicheMixin
    SpatialDeconvolutionMixin
    SpatialPredictiveMixin
 ```

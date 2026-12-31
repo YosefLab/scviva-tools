@@ -19,7 +19,7 @@ from scvi.train._config import merge_kwargs
 from scvi.utils import setup_anndata_dsp
 from scvi.utils._docstrings import devices_dsp
 
-from scviva.model.base import SpatialBaseModel, SpatialDeconvolutionMixin
+from scviva.model.base import SpatialBaseModel, SpatialDeconvolutionMixin, SpatialNicheMixin
 from scviva.module._mrdeconv import MRDeconv
 from scviva.utils._genes import match_reference_genes
 
@@ -55,6 +55,7 @@ def _multinomial_split(counts: torch.Tensor, probs: torch.Tensor) -> torch.Tenso
 
 class DestVI(
     SpatialDeconvolutionMixin,
+    SpatialNicheMixin,
     UnsupervisedTrainingMixin,
     SpatialBaseModel,
 ):

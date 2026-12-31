@@ -30,7 +30,12 @@ from scvi.model.base._de_core import _de_core
 from scvi.train._config import merge_kwargs
 from scvi.utils import de_dsp, setup_anndata_dsp, track
 
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
+from scviva.model.base import (
+    SpatialBaseModel,
+    SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
+    SpatialPredictiveMixin,
+)
 from scviva.module._resolvae import RESOLVAE
 from scviva.utils import spatial_knn
 
@@ -54,6 +59,7 @@ _COMPUTE_NEIGHBORS_CONFIG = {
 
 class ResolVI(
     SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
     SpatialPredictiveMixin,
     SpatialBaseModel,
     PyroSviTrainMixin,
