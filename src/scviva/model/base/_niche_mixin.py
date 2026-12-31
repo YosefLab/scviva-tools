@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import warnings
-from importlib import import_module
 from typing import TYPE_CHECKING
 
 from scvi import REGISTRY_KEYS, settings
@@ -13,18 +12,7 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from matplotlib.axes import Axes
 
-
-def _import_nolan(module: str):
-    """Import a NOLAN module, which not every version of scviva-tools includes."""
-    try:
-        return import_module(module)
-    except ModuleNotFoundError as e:
-        if e.name != module:  # a missing dependency of NOLAN
-            raise
-        raise NotImplementedError(
-            "Spatial niches need NOLAN (`scviva.tl.nolan`), which is not available in this "
-            "version of scviva-tools yet."
-        ) from e
+    from scviva.tools.nolan import Nolan
 
 
 class SpatialNicheMixin:
@@ -50,10 +38,10 @@ class SpatialNicheMixin:
         sample_key: str | None = None,
         key_added: str = "nolan_niche",
         **kwargs,
-    ):
+    ) -> Nolan:
         """Find spatial niches shared by all slides with NOLAN.
 
-        Runs ``scviva.tl.nolan.find_niches`` on the representation of this model: the
+        Runs :func:`~scviva.tools.nolan.find_niches` on the representation of this model: the
         latent space, or the cell type proportions for deconvolution models.
 
         Parameters
@@ -70,17 +58,17 @@ class SpatialNicheMixin:
         key_added
             Key under which the results are stored.
         **kwargs
-            Further arguments of ``scviva.tl.nolan.find_niches``, e.g. ``radius``.
+            Further arguments of :func:`~scviva.tools.nolan.find_niches`, e.g. ``radius``.
 
         Returns
         -------
-        The fitted NOLAN model. Also sets the following fields:
+        The fitted :class:`~scviva.tools.nolan.Nolan` model. Also sets the following fields:
 
         - ``adata.obs[key_added]``: niche of every cell (categorical).
         - ``adata.uns[key_added]``: the parameters and the agreement between the starts.
         - ``adata.obsm[f"{key_added}_rep"]``: the representation of this model.
         """
-        nolan = _import_nolan("scviva.tools.nolan")
+        from scviva.tools.nolan import find_niches
 
         if sample_key is None:
             stats = self.summary_stats
@@ -96,7 +84,7 @@ class SpatialNicheMixin:
         adata = self.adata if adata is None else adata
         use_rep = f"{key_added}_rep"
         adata.obsm[use_rep] = self._get_niche_representation(adata)
-        return nolan.find_niches(
+        return find_niches(
             adata,
             n_components,
             use_rep=use_rep,
@@ -109,14 +97,14 @@ class SpatialNicheMixin:
     def predict_niches(
         self,
         adata: AnnData,
-        nolan_model,
+        nolan_model: Nolan,
         *,
         key_added: str = "nolan_niche",
         **kwargs,
     ) -> None:
         """Label complete new slides with the niches of a fitted NOLAN model.
 
-        Runs ``scviva.tl.nolan.predict_niches`` on the representation of this model.
+        Runs :func:`~scviva.tools.nolan.predict_niches` on the representation of this model.
         Not available for deconvolution models, whose proportions are only defined for the spots
         they were trained on.
 
@@ -133,14 +121,14 @@ class SpatialNicheMixin:
             Key in ``adata.obs`` under which the niches are stored. The representation is stored
             in ``adata.obsm[f"{key_added}_rep"]``.
         **kwargs
-            Further arguments of ``scviva.tl.nolan.predict_niches``: ``spatial_key`` and
+            Further arguments of :func:`~scviva.tools.nolan.predict_niches`: ``spatial_key`` and
             ``sample_key``, which default to the keys of the fit, and ``radius``.
         """
-        nolan = _import_nolan("scviva.tools.nolan")
+        from scviva.tools.nolan import predict_niches
 
         use_rep = f"{key_added}_rep"
         adata.obsm[use_rep] = self._get_niche_representation(adata)
-        nolan.predict_niches(adata, nolan_model, use_rep=use_rep, key_added=key_added, **kwargs)
+        predict_niches(adata, nolan_model, use_rep=use_rep, key_added=key_added, **kwargs)
 
     def plot_niche_composition(
         self, category_key: str, adata: AnnData | None = None, **kwargs
@@ -154,14 +142,13 @@ class SpatialNicheMixin:
         adata
             AnnData with niches. If ``None``, uses the model's registered adata.
         **kwargs
-            Further arguments of ``scviva.pl.nolan.niche_composition``, e.g.
+            Further arguments of :func:`~scviva.plotting.nolan.niche_composition`, e.g.
             ``niche_key``, ``normalize`` or ``kind``.
 
         Returns
         -------
         The axes.
         """
-        nolan = _import_nolan("scviva.plotting.nolan")
-        return nolan.niche_composition(
-            self.adata if adata is None else adata, category_key, **kwargs
-        )
+        from scviva.plotting.nolan import niche_composition
+
+        return niche_composition(self.adata if adata is None else adata, category_key, **kwargs)

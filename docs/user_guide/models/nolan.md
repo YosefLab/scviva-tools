@@ -59,7 +59,31 @@ scviva.tl.nolan.predict_niches(new_adata, model)
 
 Pass complete slides: a subset of the cells changes the neighborhoods. The fitted radii are kept; pass `radius` if the coordinates are in other units. Transfer across gene panels or technologies has not been shown.
 
-Models are saved with `model.save("nolan.joblib")` and loaded with `scviva.tl.Nolan.load("nolan.joblib")`. Load only files you trust, since joblib files can execute code.
+### From a trained model
+
+resolVI, scVIVA, DestVI and Stereoscope models run NOLAN on their own representation, so it need not be stored in `adata.obsm` first:
+
+```python
+nolan_model = resolvi_model.find_niches(
+    n_components=10, spatial_key="X_spatial", sample_key="slide"
+)
+resolvi_model.plot_niche_composition("cell_type")
+```
+
+To label new slides, map them into the model first, e.g. for resolVI:
+
+```python
+ResolVI = scviva.model.ResolVI
+ResolVI.prepare_query_anndata(new_adata, resolvi_model)
+ResolVI.setup_anndata(new_adata, batch_key="batch")  # same arguments as for the first model
+query_model = ResolVI.load_query_data(new_adata, resolvi_model)
+query_model.train()
+query_model.predict_niches(new_adata, nolan_model)
+```
+
+resolVI and scVIVA use their latent space, DestVI and Stereoscope the cell type proportions (at least 4 cell types, the minimum number of dimensions of NOLAN). Other arguments, such as `radius`, are passed on. The representation is kept in `adata.obsm["nolan_niche_rep"]`. `predict_niches` is not available for DestVI and Stereoscope, because their proportions are only defined for the spots they were trained on: train them on all slides and call `find_niches`.
+
+NOLAN models are saved with `model.save("nolan.joblib")` and loaded with `scviva.tl.Nolan.load("nolan.joblib")`. Load only files you trust, since joblib files can execute code.
 
 For a SpatialData object, pass its table, e.g. `find_niches(sdata["table"], ...)`; the niches are written to the table. The coordinates must be in `obsm` of the table.
 

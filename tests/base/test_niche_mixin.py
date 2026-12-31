@@ -1,7 +1,5 @@
 """Tests of the parts of SpatialNicheMixin that do not run NOLAN."""
 
-import sys
-
 import numpy as np
 import pytest
 from anndata import AnnData
@@ -13,7 +11,6 @@ from scviva.model.base import SpatialDeconvolutionMixin, SpatialNicheMixin
 
 class _DeconvolutionModel(SpatialDeconvolutionMixin, SpatialNicheMixin):
     cell_type_mapping = ["A", "B"]
-    summary_stats = {"n_batch": 1}
 
     def __init__(self, adata):
         self.adata = adata
@@ -30,20 +27,6 @@ def test_deconvolution_models_use_proportions():
         )
     with pytest.raises(NotImplementedError, match="trained on"):
         model._get_niche_representation(model.adata.copy())
-
-
-def test_niches_without_nolan(monkeypatch):
-    for module in ("scviva.tools.nolan", "scviva.plotting.nolan"):
-        monkeypatch.setitem(sys.modules, module, None)
-    model = _DeconvolutionModel(AnnData(np.zeros((10, 3))))
-    for call in (
-        lambda: model.find_niches(2),
-        lambda: model.predict_niches(model.adata, None),
-        lambda: model.plot_niche_composition("cell_type"),
-    ):
-        with pytest.raises(NotImplementedError, match="NOLAN"):
-            call()
-    assert not model.adata.obsm
 
 
 @pytest.mark.parametrize("model_cls", [ResolVI, SCVIVA, DestVI, SpatialStereoscope])
