@@ -283,8 +283,10 @@ def test_resolvi_prepare_data_recomputes_legacy_cache():
 
 
 @pytest.mark.parametrize("batch_key", [None, "batch"])
-def test_resolvi_compute_neighbors_matches_prepare_data(batch_key):
+def test_resolvi_compute_neighbors_matches_prepare_data(batch_key, monkeypatch):
     """compute_neighbors gives the neighbors of setup_anndata, which then keeps them."""
+    # Same backend for both: cuML's float32 distances can swap neighbors at similar distances.
+    monkeypatch.setitem(sys.modules, "rapids_singlecell", None)
     k = 7
     adata = synthetic_iid()
     adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
