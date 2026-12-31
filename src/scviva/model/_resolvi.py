@@ -596,6 +596,158 @@ class ResolVI(
         else:
             return exprs
 
+    @torch.inference_mode()
+    def sample_corrected_counts(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        gene_list: Sequence[str] | None = None,
+        n_samples: int = 1,
+        sample_latent: bool = True,
+        sample_counts: bool = True,
+        reassign_diffusion: bool = False,
+        seed: int | None = None,
+        batch_size: int | None = None,
+    ) -> np.ndarray:
+        r"""Sample the observed counts of each cell that come from the cell itself.
+
+        The model writes the counts :math:`x_{ng}` of cell :math:`n` and gene :math:`g` as
+        Poisson with a rate that is the sum of three sources: the cell's own expression
+        :math:`\pi^{\mathrm{true}}_n \rho_{ng}`, the expression diffusing in from its spatial
+        neighbours :math:`\sum_k v_{nk} \rho_{kg}`, and background :math:`b_{ng}`. Given the
+        rates, the counts split between the sources as
+        :math:`\mathrm{Multinomial}(x_{ng}, (\pi^{\mathrm{true}}_n \rho_{ng}, v_{n1}\rho_{1g},
+        \dots, b_{ng}) / \mathrm{total})`. The part of the cell itself is returned: integer
+        counts with ``sample_counts=True``, their expectation :math:`x_{ng}
+        \pi^{\mathrm{true}}_n \rho_{ng} / \mathrm{total}` otherwise. Unlike
+        :meth:`get_normalized_expression` these are the cell's observed counts, with the
+        contamination removed, so count models (Hotspot, the parametric tests of Harreman)
+        apply to them.
+
+        The rates are the model's mean rates (the negative binomial noise of the cell's own and
+        diffused expression is not split). Each draw runs the guide and the model once: the
+        mixture proportions come from their encoder, the latent of the cell from
+        :math:`q(z \mid x)` (its mean with ``sample_latent=False``) and the latent of every
+        neighbour is drawn from its posterior, as in training.
+
+        Parameters
+        ----------
+        adata
+            AnnData object registered with the model. If ``None``, the model's AnnData.
+        indices
+            Indices of the cells to return. If ``None``, all cells. The neighbours of the
+            cells are read from the whole AnnData.
+        gene_list
+            Genes to return (default: all genes).
+        n_samples
+            Number of posterior draws.
+        sample_latent
+            Draw the latent of each cell from :math:`q(z \mid x)`; otherwise use its mean.
+        sample_counts
+            Draw integer counts. Otherwise return the expected counts of the cell itself.
+        reassign_diffusion
+            Give the counts that diffused into a cell back to the neighbour they came from,
+            instead of dropping them. Requires ``indices=None`` (the neighbours are indexed in
+            the full AnnData).
+        seed
+            Seed of the draws (``torch`` and ``pyro``).
+        batch_size
+            Minibatch size. Defaults to ``scvi.settings.batch_size``.
+
+        Returns
+        -------
+        Array of shape ``(n_samples, n_cells, n_genes)`` (float32).
+        """
+        from pyro import poutine
+        from scvi.model._utils import parse_device_args
+
+        adata = self._validate_anndata(adata)
+        if reassign_diffusion and indices is not None:
+            raise ValueError("reassign_diffusion=True needs indices=None.")
+        n_all = adata.n_obs
+        if indices is None:
+            indices = np.arange(n_all)
+        indices = np.asarray(indices)
+        gene_mask = (
+            np.ones(adata.n_vars, dtype=bool)
+            if gene_list is None
+            else np.asarray(adata.var_names.isin(gene_list))
+        )
+        if seed is not None:
+            pyro.set_rng_seed(seed)
+
+        _, _, device = parse_device_args(
+            accelerator="auto",
+            devices="auto",
+            return_device="torch",
+            validate_single_device=True,
+        )
+        was_training = self.module.training
+        self.module.eval()
+        scdl = self._make_data_loader(
+            adata=adata, indices=indices, batch_size=batch_size, shuffle=False
+        )
+        n_genes = int(gene_mask.sum())
+        out = np.zeros((n_samples, len(indices), n_genes), dtype=np.float32)
+        gm = torch.as_tensor(gene_mask, device=device)
+        try:
+            start = 0
+            for tensors in scdl:
+                _, kw = self.module._get_fn_args_from_batch(tensors, load_neighbors=True)
+                kw = {k: v.to(device) if v is not None else v for k, v in kw.items()}
+                x = kw["x"]
+                nb = x.shape[0]
+                model = pyro.condition(self.module.model_unconditioned, data={"obs": x})
+                # Rows of the batch in ``out``: the loader is not shuffled (``ind_x`` holds
+                # category codes, not positions). With ``reassign_diffusion`` all cells are
+                # loaded, so these are also the cells' positions, as in ``index_neighbor``.
+                own_rows = np.arange(start, start + nb)
+                if reassign_diffusion:
+                    idx_n = tensors["index_neighbor"].long()
+                for d in range(n_samples):
+                    guide_tr = poutine.trace(self.module.guide).get_trace(**kw)
+                    if not sample_latent:
+                        node = guide_tr.nodes["latent"]
+                        node["value"] = node["fn"].mean
+                    tr = poutine.trace(poutine.replay(model, trace=guide_tr)).get_trace(**kw)
+                    nodes = tr.nodes
+                    own = nodes["true_mixture_proportion"]["value"] * nodes["px_rate"]["value"]
+                    v = nodes["diffusion_proportion_per_neighbor"]["value"]  # (B, K, 1)
+                    diff_k = v * nodes["px_rate_n"]["value"]  # (B, K, G)
+                    bg = nodes["background"]["value"]
+                    total = own + diff_k.sum(1) + bg
+                    total = torch.clamp(total, min=1e-12)
+                    p_own = own / total
+                    if sample_counts:
+                        c_own = torch.distributions.Binomial(total_count=x, probs=p_own).sample()
+                    else:
+                        c_own = x * p_own
+                    out[d, own_rows] += c_own[:, gm].cpu().numpy()
+                    if reassign_diffusion:
+                        p_k = diff_k / total.unsqueeze(1)  # (B, K, G)
+                        if sample_counts:
+                            # sequential binomials = multinomial over (own, neighbours, rest)
+                            left = x - c_own
+                            rest = torch.clamp(1.0 - p_own, min=1e-12)
+                            parts = []
+                            for k in range(p_k.shape[1]):
+                                q = torch.clamp(p_k[:, k] / rest, 0.0, 1.0)
+                                c_k = torch.distributions.Binomial(
+                                    total_count=left, probs=q
+                                ).sample()
+                                parts.append(c_k)
+                                left = left - c_k
+                                rest = torch.clamp(rest - p_k[:, k], min=1e-12)
+                            c_k = torch.stack(parts, 1)
+                        else:
+                            c_k = x.unsqueeze(1) * p_k
+                        dest = idx_n.reshape(-1).cpu().numpy()
+                        np.add.at(out[d], dest, c_k[..., gm].reshape(-1, n_genes).cpu().numpy())
+                start += nb
+        finally:
+            self.module.train(was_training)
+        return out
+
     def train(
         self,
         max_epochs: int = 50,
