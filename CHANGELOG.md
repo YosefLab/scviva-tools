@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- resolVI, scVIVA and `compute_neighbors` find spatial neighbors with one function,
+  {func}`scviva.utils.spatial_knn` (exact, within samples, scikit-learn or cuML). The neighbors of
+  resolVI and scVIVA are unchanged, except for scVIVA cells that share their coordinates with
+  another cell (see Fixed).
+- `compute_neighbors` is a class method, to be called before `setup_anndata`, and gains
+  `sample_key`. The default backend is `"sklearn"`; `backend="squidpy"` and `coord_type` are
+  deprecated, and `adata.obsp["spatial_neighbors_*"]` is no longer written.
+- `squidpy` moved from the `spatial` extra to `tutorials`: only the Tangram tutorial uses it.
 - {meth}`scviva.model.DestVI.from_rna_model` accepts spatial data with a subset of the genes of
   the reference `CondSCVI` model, in any order (0.1.9 raised a `ValueError`). Genes are matched
   by name and the softmax of the reference decoder is restricted to the genes of the spatial
@@ -103,6 +111,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compute_neighbors` stored plain distances where resolVI expects squared ones, linked cells of
+  different slides, filled up missing neighbors with cell 0, and wrote arrays that scVIVA does not
+  read. `ResolVI.setup_anndata` now keeps the neighbors from `ResolVI.compute_neighbors` unless
+  `prepare_data_kwargs` is passed.
+- scVIVA: a cell that shares its coordinates with another cell could be its own neighbor.
+  `SCVIVA.preprocessing_anndata` now also works without `sample_key`, its default.
+- {meth}`~scviva.model.base.SpatialBaseModel.from_spatialdata` always failed with `region`, because
+  it registered one copy of the region and built the model from another. `setup_spatialdata` now
+  returns the AnnData it registered (with `region`, a copy that was not accessible before), and
+  `from_spatialdata` gains `setup_kwargs` for the arguments of `setup_anndata`.
+- `DIAGVI.load` warns if the genes of the data differ from those the model was trained on. It
+  compared the names of the data with themselves, so the warning was never raised.
+- **resolVI with fewer than 6 spatial neighbors** failed when the model was created. The default
+  distance prior now uses the farthest neighbor in that case; it is unchanged for 6 or more.
 - **resolVI on panels of fewer than 50 genes:** `train()` failed with an invalid `Gamma` rate
   (`nan`), because the default background prior averaged over `n_genes // 50 = 0` genes. It now uses
   at least one gene. Priors of larger panels are unchanged.

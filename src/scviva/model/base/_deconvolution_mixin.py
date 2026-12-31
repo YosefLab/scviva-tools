@@ -5,13 +5,14 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 if TYPE_CHECKING:
+    import numpy as np
     from anndata import AnnData
 
 
 class SpatialDeconvolutionMixin:
     """Mixin for spatial deconvolution result formatting and visualization.
 
-    Applied to: DestVI only.
+    Applied to: DestVI, SpatialStereoscope.
 
     Requires the model to implement:
     - ``self.cell_type_mapping``: np.ndarray of cell type label strings
@@ -53,6 +54,15 @@ class SpatialDeconvolutionMixin:
         proportions = np.asarray(proportions)
         columns = list(self.cell_type_mapping) if hasattr(self, "cell_type_mapping") else None
         return pd.DataFrame(proportions, columns=columns)
+
+    def _get_niche_representation(self, adata: AnnData | None = None) -> np.ndarray:
+        """Cell type proportions, in which :class:`SpatialNicheMixin` finds niches."""
+        if adata is not None and adata is not self.adata:
+            raise NotImplementedError(
+                f"The proportions of {type(self).__name__} are only available for the AnnData "
+                "it was trained on. Train it on all slides, and call `find_niches` on them."
+            )
+        return self.get_proportions_df().to_numpy()
 
     def plot_cell_type_map(
         self,

@@ -38,9 +38,15 @@ from scvi.model.base._de_core import _de_core
 from scvi.utils import de_dsp, setup_anndata_dsp, unsupported_if_adata_minified
 
 from scviva._constants import SCVIVA_REGISTRY_KEYS
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
+from scviva.model.base import (
+    SpatialBaseModel,
+    SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
+    SpatialPredictiveMixin,
+)
 from scviva.model.utils._scviva_de import _niche_de_core
 from scviva.module._nichevae import nicheVAE
+from scviva.utils import spatial_knn
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -63,6 +69,7 @@ logger = logging.getLogger(__name__)
 class SCVIVA(
     SpatialPredictiveMixin,
     SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
     EmbeddingMixin,
     RNASeqMixin,
     VAEMixin,
@@ -138,6 +145,10 @@ class SCVIVA(
     """
 
     _module_cls = nicheVAE
+    _neighbor_keys = (
+        SCVIVA_REGISTRY_KEYS.NICHE_INDEXES_KEY,
+        SCVIVA_REGISTRY_KEYS.NICHE_DISTANCES_KEY,
+    )
 
     def __init__(
         self,
@@ -306,6 +317,31 @@ class SCVIVA(
             return values
         obs_names = adata.obs_names if indices is None else adata.obs_names[indices]
         return pd.DataFrame(values, index=obs_names, columns=columns)
+
+    @classmethod
+    def compute_neighbors(cls, adata: AnnData, *args, **kwargs) -> None:
+        """Compute the nearest spatial neighbors of every cell and store them in ``adata.obsm``.
+
+        This only writes ``niche_indexes`` and ``niche_distances``. The model is trained on the
+        composition and expression of the niches: use :meth:`preprocessing_anndata`, which
+        computes the neighbors as well.
+
+        Parameters
+        ----------
+        adata
+            AnnData object with spatial coordinates.
+        *args
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`.
+        **kwargs
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`.
+        """
+        super().compute_neighbors(adata, *args, **kwargs)
+        warnings.warn(
+            "`compute_neighbors` does not update the niche composition and expression that "
+            "SCVIVA is trained on. Use `SCVIVA.preprocessing_anndata` to compute everything.",
+            UserWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
 
     @staticmethod
     def preprocessing_anndata(
@@ -950,7 +986,7 @@ def _encode_cell_types(labels, cell_type_to_int: dict) -> np.ndarray:
 
 def get_niche_indexes(
     adata: AnnData,
-    sample_key: str,
+    sample_key: str | None,
     niche_indexes_key: str,
     cell_coordinates_key: str,
     k_nn: int,
@@ -966,7 +1002,8 @@ def get_niche_indexes(
     adata
         Anndata object
     sample_key
-        Key in adata.obs that contain the sample of each cell (i.e., the donor slice)
+        Key in adata.obs that contain the sample of each cell (i.e., the donor slice). If None,
+        all cells are treated as one sample
     niche_indexes_key
         Key in adata.obsm where the indexes of the neighbors will be stored
     cell_coordinates_key
@@ -981,28 +1018,12 @@ def get_niche_indexes(
     None
 
     """
-    from sklearn.neighbors import NearestNeighbors
-
-    # for each cell, the (global) indexes of its k_nn neighbors and the distances to them
-    niche_indexes = np.zeros((adata.n_obs, k_nn), dtype=int)
-    niche_distances = np.zeros((adata.n_obs, k_nn))
-
     adata.obs["index"] = np.arange(adata.shape[0])
-    coordinates = adata.obsm[cell_coordinates_key]
-    samples = adata.obs[sample_key].to_numpy()
-
-    for sample in adata.obs[sample_key].unique():
-        # global index of each observation of this sample (i.e., donor slice)
-        sample_global_index = np.flatnonzero(samples == sample)
-        sample_coord = coordinates[sample_global_index]
-
-        # the nearest neighbor of each point is the point itself, hence k_nn + 1
-        knn = NearestNeighbors(n_neighbors=k_nn + 1)
-        knn.fit(sample_coord)
-        distances, indices = knn.kneighbors(sample_coord)
-
-        niche_indexes[sample_global_index] = sample_global_index[indices[:, 1:]]
-        niche_distances[sample_global_index] = distances[:, 1:]
+    niche_indexes, niche_distances = spatial_knn(
+        adata.obsm[cell_coordinates_key],
+        k_nn,
+        samples=None if sample_key is None else adata.obs[sample_key],
+    )
 
     adata.obsm[niche_indexes_key] = niche_indexes
     adata.obsm[niche_distances_key] = niche_distances

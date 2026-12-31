@@ -185,3 +185,31 @@ def test_niche_de_scale_sampler_cache():
     cache.clear()
     cached(selection=sel, batchid=None, n_samples_overall=10)
     assert len(calls) == 5
+
+
+def test_get_niche_indexes_without_sample_key():
+    """Without a sample key, all cells are one sample."""
+    adata = _make_adata()
+    get_niche_indexes(
+        adata,
+        sample_key=None,
+        niche_indexes_key="niche_idx",
+        cell_coordinates_key="spatial",
+        k_nn=12,  # more than the 10 cells of a sample
+        niche_distances_key="niche_dist",
+    )
+    assert adata.obsm["niche_idx"].shape == (20, 12)
+
+
+def test_get_niche_indexes_no_self_loops_with_duplicate_coordinates():
+    adata = _make_adata()
+    adata.obsm["spatial"][:4] = adata.obsm["spatial"][0]
+    get_niche_indexes(
+        adata,
+        sample_key="sample",
+        niche_indexes_key="niche_idx",
+        cell_coordinates_key="spatial",
+        k_nn=5,
+        niche_distances_key="niche_dist",
+    )
+    assert (adata.obsm["niche_idx"] != np.arange(20)[:, None]).all()
