@@ -53,6 +53,7 @@ Internal base classes and mixins used to build new scviva models.
    :nosignatures:
 
    get_spatial_coords
+   spatial_knn
    validate_spatial_coords
    resolve_device
    stats_dtype

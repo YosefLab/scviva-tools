@@ -32,6 +32,7 @@ from scvi.utils import de_dsp, setup_anndata_dsp, track
 
 from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
 from scviva.module._resolvae import RESOLVAE
+from scviva.utils import spatial_knn
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -44,6 +45,11 @@ logger = logging.getLogger(__name__)
 # Bump when ``_prepare_data`` changes the neighbors it computes, so that neighbors cached in
 # ``adata.uns["_resolvi_prepare_data_config"]`` by an older version are recomputed.
 _PREPARE_DATA_VERSION = 3
+# Stored there instead for neighbors from ``ResolVI.compute_neighbors``.
+_COMPUTE_NEIGHBORS_CONFIG = {
+    "source": "compute_neighbors",
+    "neighbor_algorithm_version": _PREPARE_DATA_VERSION,
+}
 
 
 class ResolVI(
@@ -111,6 +117,7 @@ class ResolVI(
     """
 
     _module_cls = RESOLVAE
+    _squared_neighbor_distances = True
     _block_parameters = []
 
     def __init__(
@@ -706,6 +713,26 @@ class ResolVI(
             **kwargs,
         )
 
+    @classmethod
+    def compute_neighbors(cls, adata: AnnData, *args, **kwargs) -> None:
+        """Compute the nearest spatial neighbors of every cell and store them in ``adata.obsm``.
+
+        :meth:`setup_anndata` then uses these neighbors instead of computing its own, unless
+        ``prepare_data_kwargs`` is passed.
+
+        Parameters
+        ----------
+        adata
+            AnnData object with spatial coordinates.
+        *args
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`.
+        **kwargs
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`, e.g.
+            ``n_neighs`` or ``sample_key``.
+        """
+        super().compute_neighbors(adata, *args, **kwargs)
+        adata.uns["_resolvi_prepare_data_config"] = dict(_COMPUTE_NEIGHBORS_CONFIG)
+
     @staticmethod
     def _prepare_data(
         adata: AnnData,
@@ -733,77 +760,19 @@ class ResolVI(
         if slice_key is not None:
             batch_key = slice_key
         try:
-            from sklearn.neighbors import NearestNeighbors
-        except ImportError as err:
-            raise ImportError("Please install scikit-learn -- `pip install scikit-learn`") from err
+            import rapids_singlecell  # noqa: F401
 
-        try:
-            import rapids_singlecell
+            backend = "rapids"
         except ImportError:
-            rapids_singlecell = None
+            backend = "sklearn"
 
-        if batch_key is None:
-            indices = [np.arange(adata.n_obs)]
-        else:
-            indices = [
-                np.where(adata.obs[batch_key] == i)[0] for i in adata.obs[batch_key].unique()
-            ]
-
-        distance_neighbor = 1e6 * np.ones([adata.n_obs, n_neighbors])
-        index_neighbor = np.zeros([adata.n_obs, n_neighbors], dtype=int)
-
-        for index in indices:
-            if rapids_singlecell is None:
-                # Exact search on the coordinates. Only the neighbor indices and distances
-                # are needed, so this skips the connectivity graph that
-                # ``scanpy.pp.neighbors`` builds on top of them, and the copy of the
-                # expression data that subsetting the AnnData would make.
-                coordinates = np.asarray(adata.obsm[spatial_rep])[index]
-                # One more than needed, as each cell is its own nearest neighbor.
-                distances, index_neighbor_batch = (
-                    NearestNeighbors(n_neighbors=n_neighbors + 1)
-                    .fit(coordinates)
-                    .kneighbors(coordinates)
-                )
-                # Drop each cell's entry for itself. It is not always in the first column
-                # (cells with identical coordinates), and is missing altogether when more
-                # than ``n_neighbors`` other cells share the coordinates: drop the last
-                # column for those.
-                keep = index_neighbor_batch != np.arange(len(index))[:, None]
-                keep[keep.all(axis=1), -1] = False
-                index_neighbor_batch = index_neighbor_batch[keep].reshape(-1, n_neighbors)
-                distance_neighbor[index, :] = distances[keep].reshape(-1, n_neighbors) ** 2
-                index_neighbor[index, :] = index[index_neighbor_batch]
-                continue
-
-            from scipy.sparse import csr_matrix
-            from sklearn.neighbors import sort_graph_by_row_values
-            from sklearn.neighbors._base import _kneighbors_from_graph
-
-            sub_data = adata[index].copy()
-            rapids_singlecell.pp.neighbors(
-                sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
-            )
-            # Square element-wise (``**`` on a sparse matrix is the matrix power D @ D),
-            # then sort each row by distance: ``_kneighbors_from_graph`` keeps the first
-            # ``n_neighbors`` stored entries per row.
-            distances = sub_data.obsp["distances"].power(2).tocoo()
-            # Drop each cell's entry for itself, which would otherwise be kept as the
-            # nearest "neighbor" below.
-            not_self = distances.row != distances.col
-            distances = csr_matrix(
-                (
-                    distances.data[not_self],
-                    (distances.row[not_self], distances.col[not_self]),
-                ),
-                shape=distances.shape,
-            )
-            distances = sort_graph_by_row_values(distances, warn_when_not_sorted=False)
-
-            distance_neighbor[index, :], index_neighbor_batch = _kneighbors_from_graph(
-                distances, n_neighbors, return_distance=True
-            )
-            index_neighbor[index, :] = index[index_neighbor_batch]
+        index_neighbor, distance_neighbor = spatial_knn(
+            adata.obsm[spatial_rep],
+            n_neighbors,
+            samples=None if batch_key is None else adata.obs[batch_key],
+            squared=True,
+            backend=backend,
+        )
 
         adata.obsm["X_spatial"] = adata.obsm[spatial_rep]
         adata.obsm["index_neighbor"] = index_neighbor
@@ -836,8 +805,10 @@ class ResolVI(
             Key in ``adata.obs`` corresponding to pre-computed size factors.
         %(param_cat_cov_keys)s
         prepare_data
-            If ``True``, automatically compute spatial neighbors via :meth:`_prepare_data`.
-            Set to ``False`` if neighbors are already in ``adata.obsm``.
+            If ``True``, automatically compute spatial neighbors via :meth:`_prepare_data`,
+            unless they come from :meth:`compute_neighbors` and ``prepare_data_kwargs`` is not
+            given. Set to ``False`` if neighbors are already in ``adata.obsm``, with squared
+            distances.
         prepare_data_kwargs
             Keyword args for :meth:`_prepare_data` (e.g. ``n_neighbors``, ``spatial_rep``).
         %(param_unlabeled_category)s
@@ -850,8 +821,8 @@ class ResolVI(
             "Please filter cells with less than 5 counts prior to running ResolVI."
         )
         if prepare_data:
-            if prepare_data_kwargs is None:
-                prepare_data_kwargs = {}
+            use_computed = not prepare_data_kwargs
+            prepare_data_kwargs = prepare_data_kwargs or {}
             spatial_rep = prepare_data_kwargs.get("spatial_rep", "X_spatial")
             # The version marker invalidates neighbors cached by older releases.
             effective_config = {
@@ -860,12 +831,23 @@ class ResolVI(
                 "neighbor_algorithm_version": _PREPARE_DATA_VERSION,
             }
             stored_config = adata.uns.get("_resolvi_prepare_data_config", None)
+            from_compute_neighbors = use_computed and stored_config == _COMPUTE_NEIGHBORS_CONFIG
             neighbors_valid = (
-                stored_config == effective_config
+                (from_compute_neighbors or stored_config == effective_config)
                 and "index_neighbor" in adata.obsm
                 and "distance_neighbor" in adata.obsm
                 and int(adata.obsm["index_neighbor"].max()) < adata.n_obs
             )
+            if neighbors_valid and from_compute_neighbors and batch_key is not None:
+                batches = adata.obs[batch_key].to_numpy()
+                if (batches[adata.obsm["index_neighbor"]] != batches[:, None]).any():
+                    warnings.warn(
+                        f"The neighbors from `compute_neighbors` cross batches of '{batch_key}'. "
+                        "If the batches are different slides, call `compute_neighbors` with "
+                        "`sample_key`.",
+                        UserWarning,
+                        stacklevel=settings.warnings_stacklevel,
+                    )
             if not neighbors_valid and spatial_rep in adata.obsm:
                 print(
                     "Preparing data for training. This may take a while. "

@@ -50,8 +50,7 @@ def test_resolvi_train(resolvi_adata):
 
 
 def test_resolvi_compute_neighbors(resolvi_adata):
-    """compute_neighbors (squidpy backend) populates index/distance obsm keys."""
-    pytest.importorskip("squidpy")
+    """compute_neighbors populates index/distance obsm keys."""
     ResolVI.setup_anndata(resolvi_adata)
     model = ResolVI(resolvi_adata)
     model.compute_neighbors(resolvi_adata, spatial_key="spatial", n_neighs=5)
@@ -281,6 +280,39 @@ def test_resolvi_prepare_data_recomputes_legacy_cache():
     np.testing.assert_array_equal(adata.obsm["index_neighbor"], expected_index)
     np.testing.assert_allclose(adata.obsm["distance_neighbor"], expected_distance)
     assert adata.uns["_resolvi_prepare_data_config"]["neighbor_algorithm_version"] == 3
+
+
+@pytest.mark.parametrize("batch_key", [None, "batch"])
+def test_resolvi_compute_neighbors_matches_prepare_data(batch_key):
+    """compute_neighbors gives the neighbors of setup_anndata, which then keeps them."""
+    k = 7
+    adata = synthetic_iid()
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    expected = adata.copy()
+    ResolVI.setup_anndata(expected, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": k})
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial", n_neighs=k, sample_key=batch_key)
+    for key in ("index_neighbor", "distance_neighbor"):
+        np.testing.assert_allclose(adata.obsm[key], expected.obsm[key], rtol=1e-4)
+
+    ResolVI.setup_anndata(adata, batch_key=batch_key)
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, k)
+
+    # explicit prepare_data_kwargs win over compute_neighbors
+    ResolVI.setup_anndata(adata, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": 9})
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, 9)
+
+    # compute_neighbors after setup_anndata is not mistaken for its cached neighbors
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial", n_neighs=k)
+    ResolVI.setup_anndata(adata, batch_key=batch_key, prepare_data_kwargs={"n_neighbors": 9})
+    assert adata.obsm["index_neighbor"].shape == (adata.n_obs, 9)
+
+
+def test_resolvi_warns_on_neighbors_across_batches():
+    adata = synthetic_iid()
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    ResolVI.compute_neighbors(adata, spatial_key="X_spatial")
+    with pytest.warns(UserWarning, match="cross batches"):
+        ResolVI.setup_anndata(adata, batch_key="batch")
 
 
 # Ported from scvi-tools `tests/external/resolvi/test_resolvi.py` (main, 2026-12-14): save/load
