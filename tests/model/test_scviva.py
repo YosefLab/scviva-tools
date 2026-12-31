@@ -49,12 +49,14 @@ def test_scviva_train(scviva_adata):
 
 
 def test_scviva_compute_neighbors(scviva_adata):
-    pytest.importorskip("squidpy")
     SCVIVA.preprocessing_anndata(scviva_adata, k_nn=K_NN, **setup_kwargs)
     SCVIVA.setup_anndata(scviva_adata, layer="counts", **setup_kwargs)
     model = SCVIVA(scviva_adata)
-    model.compute_neighbors(scviva_adata, spatial_key="spatial", n_neighs=5)
-    assert "index_neighbor" in scviva_adata.obsm
+    expected = {key: scviva_adata.obsm.pop(key) for key in ("niche_indexes", "niche_distances")}
+    with pytest.warns(UserWarning, match="preprocessing_anndata"):
+        model.compute_neighbors(scviva_adata, n_neighs=K_NN, sample_key=setup_kwargs["sample_key"])
+    for key, value in expected.items():
+        np.testing.assert_array_equal(scviva_adata.obsm[key], value)
 
 
 def _trained_model(adata):

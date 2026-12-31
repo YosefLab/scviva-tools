@@ -176,6 +176,7 @@ object's AnnData.
    get_normalized_copy_sparse
    log2p1
    setup_adata_from_destvi
+   setup_adata_from_resolvi
 
 .. rubric:: Latent space and projections
 

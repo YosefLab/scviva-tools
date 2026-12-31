@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from scviva.tools._accessor import adata_delegate
+from scviva.tools._analysis_base import AccessorBase, AnalysisBase
 from scviva.tools.harreman._constants import (
     HARREMAN_DENOISED_LAYER,
     HARREMAN_LATENT_OBSM,
@@ -70,7 +71,7 @@ _STEP_PREREQUISITES: dict[str, str | None] = {
 }
 
 
-class HarremanAnalysis:
+class HarremanAnalysis(AnalysisBase):
     """Downstream spatial metabolic cell-cell communication analysis.
 
     Parameters
@@ -88,37 +89,39 @@ class HarremanAnalysis:
           :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` and test it
           with :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`.
         - RESOLVI: calls ``model.get_normalized_expression()`` and attaches as
-          ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``). When
-          ``layer_key`` is ``None`` this layer becomes the default layer of
-          :meth:`compute_cell_communication`; the other steps keep reading ``adata.X``.
-          See the Notes for what the layer contains and which test to use on it.
+          ``adata.layers[HARREMAN_DENOISED_LAYER]`` (``"harreman_denoised"``), e.g. for
+          plotting or VISION. Every step, :meth:`compute_cell_communication` included, keeps
+          reading ``layer_key`` (the observed counts in ``adata.X`` by default): see the Notes.
         - SCVIVA: calls ``model.get_latent_representation()`` and attaches as
           ``adata.obsm[HARREMAN_LATENT_OBSM]``.
 
         Model reference is dropped after extraction.
     layer_key
         Layer to use for counts. ``None`` uses ``adata.X``. A layer given here is used by
-        every step, also with a model; with a RESOLVI model, :meth:`compute_cell_communication`
-        then reads this layer instead of the denoised one.
+        every step, also with a model.
 
     Notes
     -----
-    The RESOLVI denoised layer is the output of ``model.get_normalized_expression()``:
-    normalized expression (with the default ``library_size=1``, each gene's fraction of
-    the expression of a cell), not counts. It is therefore only the default layer of
-    :meth:`compute_cell_communication`, and only the non-parametric test applies to it:
+    With a RESOLVI model, communication is tested on the observed counts, not on the denoised
+    layer. On simulated segmentation errors and background in MERFISH colon data (transcripts
+    leaked to neighbouring cells), the observed counts recovered the communication of the
+    uncorrupted cells best, with both tests and with and without cell types; the denoised
+    layer called about three times as many false gene pairs between cell types. The denoised
+    layer is the output of ``model.get_normalized_expression()``: normalized expression (with
+    the default ``library_size=1``, each gene's fraction of the expression of a cell), not
+    counts. It can still be passed to :meth:`compute_cell_communication` through
+    ``layer_key_np_test`` (a warning is emitted), and then only the non-parametric test
+    applies to it:
 
-    - :meth:`filter_genes`, :meth:`compute_gene_pairs` and the Hotspot steps (``ha.hs``)
-      fit count models (``"danb"``, ``"bernoulli"``) or count the cells that express a
-      gene, so they keep reading ``layer_key`` (``adata.X`` by default).
     - The parametric test assumes standardized values. On this layer its Z scores scale
       with the values and are close to zero, so it would select nothing. When the
       parametric test would run on the denoised layer, ``test="parametric"`` raises a
       ``ValueError`` in :meth:`compute_cell_communication`,
       :meth:`compute_interacting_cell_scores` and :meth:`select_significant_interactions`,
       and ``test="both"`` warns.
-    - The non-parametric (permutation) test does not depend on the scale of the values.
-      Use ``test="non-parametric"`` in these steps.
+    - :meth:`filter_genes`, :meth:`compute_gene_pairs` and the Hotspot steps (``ha.hs``)
+      fit count models (``"danb"``, ``"bernoulli"``) or count the cells that express a
+      gene, so they need counts.
 
     Lower-level functions are grouped under accessors that default to this
     object's AnnData:
@@ -149,14 +152,17 @@ class HarremanAnalysis:
     >>> ha.compute_gene_pairs()
     >>> ha.compute_cell_communication(mode="cell_type")
 
-    With RESOLVI model (the denoised layer is used for the communication scores):
+    With RESOLVI model (the denoised layer is attached; communication uses the counts):
 
     >>> ha = HarremanAnalysis(adata, model=resolvi_model)
     >>> ha.setup(compute_neighbors_on_key="spatial", species="human")
     >>> ha.compute_gene_pairs()
-    >>> ha.compute_cell_communication(test="non-parametric")
-    >>> ha.select_significant_interactions(test="non-parametric")
+    >>> ha.compute_cell_communication()
+    >>> ha.select_significant_interactions()
     """
+
+    _step_prerequisites = _STEP_PREREQUISITES
+    _short_name = "ha"
 
     def __init__(
         self,
@@ -164,18 +170,10 @@ class HarremanAnalysis:
         model: BaseModelClass | None = None,
         layer_key: str | None = None,
     ) -> None:
-        from anndata import AnnData as _AnnData
-
-        if not isinstance(adata, _AnnData):
-            raise TypeError(f"Expected AnnData, got {type(adata).__name__}")
-
-        self._adata = adata
+        super().__init__(adata)
         self._layer_key = layer_key
-        # Default layer of compute_cell_communication when it differs from layer_key
-        # (the RESOLVI denoised layer), and the parametric-test layer of the last CCC run.
-        self._ccc_layer_key: str | None = None
+        # The parametric-test layer of the last CCC run.
         self._ccc_p_test_layer: str | None = None
-        self._completed_steps: set[str] = set()
         self._is_deconvolved = False
         self._ccc_mode: str | None = None
 
@@ -202,16 +200,6 @@ class HarremanAnalysis:
             self._is_deconvolved = True
         elif model_type == MODEL_RESOLVI:
             self._extract_resolvi_outputs(model, adata)
-            if self._layer_key is None:
-                # Normalized expression, not counts: only the cell communication scores
-                # read it. Gene filtering, gene pairs and Hotspot keep reading adata.X.
-                self._ccc_layer_key = HARREMAN_DENOISED_LAYER
-                logger.info(
-                    "HarremanAnalysis: compute_cell_communication() will use layer '%s' "
-                    "(RESOLVI normalized expression) with the non-parametric test; the other "
-                    "steps use adata.X.",
-                    HARREMAN_DENOISED_LAYER,
-                )
         elif model_type == MODEL_SCVIVA:
             self._extract_scviva_outputs(model, adata)
 
@@ -241,7 +229,11 @@ class HarremanAnalysis:
             adata.layers[HARREMAN_DENOISED_LAYER] = denoised.values
         else:
             adata.layers[HARREMAN_DENOISED_LAYER] = np.asarray(denoised)
-        logger.info("HarremanAnalysis: attached RESOLVI denoised layer.")
+        logger.info(
+            "HarremanAnalysis: attached RESOLVI denoised layer '%s'; communication is tested "
+            "on the counts (layer_key).",
+            HARREMAN_DENOISED_LAYER,
+        )
 
     @staticmethod
     def _extract_scviva_outputs(model: BaseModelClass, adata: AnnData) -> None:
@@ -366,7 +358,6 @@ class HarremanAnalysis:
                 "species": species,
                 "database": database,
                 "layer_key": self._layer_key,
-                "ccc_layer_key": self._ccc_layer_key,
                 "compute_neighbors_on_key": compute_neighbors_on_key,
                 "cell_type_key": cell_type_key,
                 "sample_key": sample_key,
@@ -377,15 +368,24 @@ class HarremanAnalysis:
             "HarremanAnalysis: setup complete (species=%s, database=%s).", species, database
         )
 
-    # ── Prerequisite checking ──────────────────────────────────────────────────
+    # ── Layer checks ───────────────────────────────────────────────────────────
 
-    def _require(self, step: str) -> None:
-        prereq = _STEP_PREREQUISITES.get(step)
-        if prereq is not None and prereq not in self._completed_steps:
-            raise RuntimeError(
-                f"{step}() requires {prereq}() to be run first. "
-                f"Call ha.{prereq}() before continuing."
-            )
+    @staticmethod
+    def _warn_denoised_np_layer(test: str, layer: str | None) -> None:
+        """Warn when the non-parametric test runs on the RESOLVI denoised layer."""
+        if layer != HARREMAN_DENOISED_LAYER or test == "parametric":
+            return
+        import warnings
+
+        warnings.warn(
+            f"compute_cell_communication: the non-parametric test runs on layer "
+            f"'{HARREMAN_DENOISED_LAYER}' (RESOLVI normalized expression). In a benchmark with "
+            "simulated segmentation errors it called about three times as many false gene "
+            "pairs between cell types as the observed counts; prefer the counts "
+            "(layer_key_np_test=None).",
+            UserWarning,
+            stacklevel=3,
+        )
 
     @staticmethod
     def _check_parametric_layer(test: str, layer: str | None, step: str) -> None:
@@ -411,11 +411,6 @@ class HarremanAnalysis:
     # ── Properties ────────────────────────────────────────────────────────────
 
     @property
-    def adata(self) -> AnnData:
-        """The working AnnData object."""
-        return self._adata
-
-    @property
     def results(self) -> HarremanResults:
         """Typed view over the analysis results stored in ``adata.uns``."""
         if STEP_SETUP not in self._completed_steps:
@@ -426,11 +421,6 @@ class HarremanAnalysis:
     def is_deconvolved(self) -> bool:
         """True if model-extracted cell-type proportion layers are present."""
         return self._is_deconvolved
-
-    @property
-    def is_set_up(self) -> bool:
-        """True if setup() has been called."""
-        return STEP_SETUP in self._completed_steps
 
     def __repr__(self) -> str:
         steps = sorted(self._completed_steps)
@@ -585,8 +575,7 @@ class HarremanAnalysis:
             Averaging method for multi-gene interactions.
         layer_key_p_test
             Layer to use for the parametric test. Defaults to the layer set at
-            construction time (``layer_key``), or the RESOLVI denoised layer when a
-            RESOLVI model was passed without ``layer_key``.
+            construction time (``layer_key``).
         layer_key_np_test
             Layer to use for the non-parametric test. Same default as
             ``layer_key_p_test``. Pass a different value from ``layer_key_p_test`` to use
@@ -638,10 +627,10 @@ class HarremanAnalysis:
             raise KeyError(f"umi_counts_obs_key {umi_counts_obs_key!r} not found in adata.obs.")
 
         resolved_model = model if model is not None else "none"
-        default_layer = self._ccc_layer_key if self._ccc_layer_key is not None else self._layer_key
-        p_test_layer = layer_key_p_test if layer_key_p_test is not None else default_layer
-        np_test_layer = layer_key_np_test if layer_key_np_test is not None else default_layer
+        p_test_layer = layer_key_p_test if layer_key_p_test is not None else self._layer_key
+        np_test_layer = layer_key_np_test if layer_key_np_test is not None else self._layer_key
         self._check_parametric_layer(test, p_test_layer, "compute_cell_communication")
+        self._warn_denoised_np_layer(test, np_test_layer)
         if check_analytic_null and test == "both":
             # Checked here for both modes, before anything runs.
             _check_analytic_null_standardization(
@@ -850,7 +839,7 @@ class HarremanAnalysis:
 # ── Accessor classes ───────────────────────────────────────────────────────────
 
 
-class HarremanHotspotAccessor:
+class HarremanHotspotAccessor(AccessorBase):
     """Hotspot analysis methods accessible as ``ha.hs.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -858,15 +847,9 @@ class HarremanHotspotAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _HS = "scviva.tools.harreman.hotspot"
     compute_local_autocorrelation = adata_delegate(_HS, "compute_local_autocorrelation")
@@ -891,7 +874,7 @@ class HarremanHotspotAccessor:
     del _HS
 
 
-class HarremanVisionAccessor:
+class HarremanVisionAccessor(AccessorBase):
     """VISION signature analysis methods accessible as ``ha.vs.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -899,15 +882,9 @@ class HarremanVisionAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     def load_signatures(
         self,
@@ -1100,7 +1077,7 @@ class HarremanVisionAccessor:
             va.compute_differential_expression()
 
 
-class HarremanToolsAccessor:
+class HarremanToolsAccessor(AccessorBase):
     """Tool methods accessible as ``ha.tl.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -1108,15 +1085,9 @@ class HarremanToolsAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _TL = "scviva.tools.harreman.tools"
     compute_knn_graph = adata_delegate(_TL, "compute_knn_graph")
@@ -1127,7 +1098,7 @@ class HarremanToolsAccessor:
     del _TL
 
 
-class HarremanPlottingAccessor:
+class HarremanPlottingAccessor(AccessorBase):
     """Plotting methods accessible as ``ha.pl.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -1135,15 +1106,9 @@ class HarremanPlottingAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _PL = "scviva.plotting.harreman"
     local_correlation_plot = adata_delegate(_PL, "local_correlation_plot")

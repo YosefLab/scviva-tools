@@ -10,6 +10,7 @@ from .preprocessing import (
     get_normalized_copy,
     get_normalized_copy_sparse,
     setup_adata_from_destvi,
+    setup_adata_from_resolvi,
 )
 from .tools import (
     apply_ica,
@@ -85,6 +86,7 @@ __all__ = [
     "pool_metadata_anndata",
     "rank_genes_groups",
     "setup_adata_from_destvi",
+    "setup_adata_from_resolvi",
     "split_signed_signatures",
     "summarize_layers",
 ]
