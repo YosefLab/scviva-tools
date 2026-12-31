@@ -19,6 +19,7 @@ from scviva.tools.harreman.preprocessing.anndata import (
 )
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_torch_sparse
 
 from ._metabolite_scoring import compute_metabolite_cs
 from ._stats import (
@@ -149,13 +150,12 @@ def _homomeric_mask(gene_pairs, device) -> torch.Tensor:
 
 
 def _csr_weights(weights, device) -> tuple[torch.Tensor, torch.Tensor]:
-    """The weights and their transpose as torch CSR tensors of the statistics dtype."""
-    # Imported here: hotspot imports harreman.tools (knn), so a module-level import is circular.
-    from scviva.tools.harreman.hotspot.local_autocorrelation import _to_torch_csr
+    """The weights and their transpose as torch sparse tensors of the statistics dtype.
 
-    weights = weights.tocsr()
+    CSR, or COO on devices without sparse CSR support (MPS).
+    """
     dtype = stats_dtype(device)
-    return _to_torch_csr(weights, dtype, device), _to_torch_csr(weights.T.tocsr(), dtype, device)
+    return to_torch_sparse(weights, dtype, device), to_torch_sparse(weights.T, dtype, device)
 
 
 def _spmm(weights, dense):

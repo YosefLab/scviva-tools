@@ -15,6 +15,7 @@ from tqdm import tqdm
 from scviva.tools.harreman.preprocessing.anndata import counts_from_anndata_for_genes
 from scviva.tools.harreman.tools.knn import get_non_redundant_weights
 from scviva.utils import resolve_device, stats_dtype
+from scviva.utils._device import to_compressed
 
 from .local_autocorrelation import _spmm, standardize_counts
 
@@ -108,7 +109,7 @@ def calculate_module_scores(
 
 
 def _smoothing_operators(adata, device):
-    """(W + W^T) as CSR and the per-cell weight sums used to smooth module counts."""
+    """(W + W^T) as CSR (COO on MPS) and the per-cell weight sums used to smooth module counts."""
     dtype = stats_dtype(device)
     weights = get_non_redundant_weights(adata).tocoo()
     weights = torch.sparse_coo_tensor(
@@ -117,7 +118,7 @@ def _smoothing_operators(adata, device):
         torch.Size(weights.shape),
         device=device,
     )
-    w_sym = (weights + weights.transpose(0, 1)).coalesce().to_sparse_csr()
+    w_sym = to_compressed((weights + weights.transpose(0, 1)).coalesce())
     weights_sum = (
         torch.sparse.sum(weights, dim=0).to_dense() + torch.sparse.sum(weights, dim=1).to_dense()
     )  # shape (cells,)

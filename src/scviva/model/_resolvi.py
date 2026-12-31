@@ -196,6 +196,29 @@ class ResolVI(
     # Pyro-specific overrides of SpatialPredictiveMixin defaults
     # ------------------------------------------------------------------ #
 
+    def _module_device(self):
+        """The device the module is on (where training left it), used for inference.
+
+        ``parse_device_args(accelerator="auto")`` never selects MPS, so a model trained on MPS
+        would receive its minibatches on CPU.
+        """
+        return next(self.module.parameters()).device
+
+    def sample_posterior(self, *args, accelerator: str = "auto", device="auto", **kwargs):
+        """Sample the posterior, by default on the device the module is on.
+
+        With ``accelerator="auto"`` scvi-tools samples on CPU (it never selects MPS) and moves the
+        module there, while Pyro's parameter store keeps the trained priors on the training
+        device, so a model trained on MPS would mix devices.
+        """
+        if accelerator == "auto" and device == "auto":
+            module_device = self._module_device()
+            if module_device.type == "cuda":
+                accelerator, device = "gpu", [module_device.index or 0]
+            else:
+                accelerator = module_device.type
+        return super().sample_posterior(*args, accelerator=accelerator, device=device, **kwargs)
+
     @torch.inference_mode()
     def get_latent_representation(
         self,
@@ -232,7 +255,6 @@ class ResolVI(
         Latent representation or ``(mean, variance)`` tuple if ``return_dist=True``.
         """
         import torch as _torch
-        from scvi.model._utils import parse_device_args as _parse_device_args
 
         adata = self._validate_anndata(adata)
         scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
@@ -240,12 +262,7 @@ class ResolVI(
         latent_qzm = []
         latent_qzv = []
 
-        _, _, device = _parse_device_args(
-            accelerator="auto",
-            devices="auto",
-            return_device="torch",
-            validate_single_device=True,
-        )
+        device = self._module_device()
 
         for tensors in scdl:
             # Only the encoder is run: the neighbors' expression is not needed.
@@ -332,7 +349,6 @@ class ResolVI(
         import warnings as _warnings
 
         from pyro import infer as _infer
-        from scvi.model._utils import parse_device_args
 
         adata = self._validate_anndata(adata)
 
@@ -363,12 +379,7 @@ class ResolVI(
         exprs = []
         weighting = []
 
-        _, _, device = parse_device_args(
-            accelerator="auto",
-            devices="auto",
-            return_device="torch",
-            validate_single_device=True,
-        )
+        device = self._module_device()
 
         for tensors in scdl:
             # The corrected rate has no diffusion from the neighbors, so their expression
@@ -489,7 +500,7 @@ class ResolVI(
         """
         import warnings as _warnings
 
-        from scvi.model._utils import _get_batch_code_from_category, parse_device_args
+        from scvi.model._utils import _get_batch_code_from_category
 
         adata = self._validate_anndata(adata)
 
@@ -515,12 +526,7 @@ class ResolVI(
 
         exprs = []
 
-        _, _, device = parse_device_args(
-            accelerator="auto",
-            devices="auto",
-            return_device="torch",
-            validate_single_device=True,
-        )
+        device = self._module_device()
 
         for tensors in scdl:
             per_batch_exprs = []
@@ -912,7 +918,8 @@ class ResolVI(
         n_small_genes
             Number of lowest-total-count genes whose per-cell mean expression (relative to the
             cell's mean expression over all genes) is averaged to estimate the background ratio.
-            If ``None``, defaults to ``n_genes // 50``.
+            If ``None``, defaults to ``n_genes // 50``, and to one gene for panels of fewer than
+            50 genes.
 
         Returns
         -------
@@ -920,7 +927,7 @@ class ResolVI(
         ``"mean_log_counts"`` and ``"std_log_counts"``.
         """
         x = self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
-        n_small_genes = x.shape[1] // 50 if n_small_genes is None else int(n_small_genes)
+        n_small_genes = max(1, x.shape[1] // 50) if n_small_genes is None else int(n_small_genes)
         smallest_means = x[:, np.array(x.sum(0)).flatten().argsort()[:n_small_genes]].mean(
             1
         ) / np.array(x.mean(1))

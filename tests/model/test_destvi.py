@@ -142,27 +142,50 @@ def test_destvi_qz_prior_follows_module():
     assert module.qz_prior.sample([2]).dtype == torch.float64
 
 
-def test_destvi_from_rna_model_gene_mismatch(destvi_data):
-    """A gene mismatch with the reference raises a clear error, also when the counts agree."""
+def test_destvi_from_rna_model_gene_subset(destvi_data):
+    """A reordered subset of the reference genes uses the matched, renormalized decoder."""
     sc_adata, st_adata = destvi_data
     CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
     sc_model = CondSCVI(sc_adata, weight_obs=False)
     sc_model.train(max_epochs=1)
 
-    st_subset = st_adata[:, st_adata.var_names[:30]].copy()
+    genes = sc_adata.var_names[::-1][:30]
+    st_subset = st_adata[:, genes].copy()
     DestVI.setup_anndata(st_subset, layer="counts")
-    with pytest.raises(ValueError, match="same genes, in the same order"):
-        DestVI.from_rna_model(st_subset, sc_model)
+    st_model = DestVI.from_rna_model(st_subset, sc_model)
+    positions = sc_adata.var_names.get_indexer(genes)
+    reference = {k: v.cpu() for k, v in sc_model.module.state_dict().items()}
+    module = st_model.module
+    assert module.n_genes == 30
+    assert torch.equal(module.px_decoder.weight.cpu(), reference["px_decoder.weight"][positions])
+    assert torch.equal(module.px_decoder.bias.cpu(), reference["px_decoder.bias"][positions])
+    assert torch.equal(module.px_r.detach().cpu(), reference["px_r"][positions])
+    assert torch.equal(module.per_ct_bias.cpu(), reference["per_ct_bias"][:, positions])
+    # the registry of the reference model is not modified
+    assert sc_model.registry["field_registries"]["X"]["state_registry"]["n_vars"] == 50
 
-    st_reordered = st_adata[:, st_adata.var_names[::-1]].copy()
-    DestVI.setup_anndata(st_reordered, layer="counts")
-    with pytest.raises(ValueError, match="different order"):
-        DestVI.from_rna_model(st_reordered, sc_model)
+    st_model.train(max_epochs=1)
+    assert st_model.get_proportions().shape == (st_subset.n_obs, 4)
+    # expression profiles are normalized over the genes of the spatial data
+    scale = st_model.get_scale_for_ct("label_0")
+    assert list(scale.columns) == list(genes)
+    assert np.allclose(scale.sum(1), 1, atol=1e-4)
 
 
-# Ported from scvi-tools `tests/model/test_destvi.py` (main, 2026-12-14): amortization schemes,
-# gamma and per-cell-type scale, plus a save/load round trip that otherwise lived only in the
-# upstream regression tests, which skip once scvi-tools no longer ships DestVI (1.6).
+def test_destvi_from_rna_model_unknown_genes(destvi_data):
+    """Spatial genes absent from the reference raise a clear error."""
+    sc_adata, st_adata = destvi_data
+    CondSCVI.setup_anndata(sc_adata, layer="counts", labels_key="labels")
+    sc_model = CondSCVI(sc_adata, weight_obs=False)
+    sc_model.train(max_epochs=1)
+
+    st_unknown = st_adata.copy()
+    st_unknown.var_names = [f"unknown_{i}" for i in range(st_unknown.n_vars)]
+    DestVI.setup_anndata(st_unknown, layer="counts")
+    with pytest.raises(ValueError, match="absent from the reference model"):
+        DestVI.from_rna_model(st_unknown, sc_model)
+
+
 def test_destvi_amortization_schemes():
     n_latent = 2
     n_labels = 5

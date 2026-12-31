@@ -36,6 +36,24 @@ import scviva
    external.Tangram
 ```
 
+## Model hub
+
+Pretrained models on the [Hugging Face Hub](https://huggingface.co/scvi-tools) (scvi-hub).
+Import with `import scviva.hub`; needs the `hub` extra.
+
+```{eval-rst}
+.. currentmodule:: scviva
+
+.. autosummary::
+   :toctree: reference/
+   :nosignatures:
+
+   hub.HubModel
+   hub.HubMetadata
+   hub.HubModelCardHelper
+   hub.resolve_model_parent_module
+```
+
 ## Tools
 
 ```{eval-rst}
@@ -156,6 +174,7 @@ object's AnnData.
    get_normalized_copy
    get_normalized_copy_sparse
    log2p1
+   setup_adata_from_destvi
 
 .. rubric:: Latent space and projections
 
@@ -210,6 +229,8 @@ object's AnnData.
    compute_signature_scores
    compute_signatures_anndata
    compute_obs_df_scores
+   compute_signatures_per_group
+   summarize_layers
 
 .. rubric:: Phylogeny
 

@@ -225,6 +225,13 @@ class nicheVAE(VAE):
         extra_encoder_kwargs: dict | None = None,
         **vae_kwargs,
     ):
+        if gene_likelihood == "negative_binomial":
+            gene_likelihood = "nb"
+        if gene_likelihood not in ("zinb", "nb", "poisson"):
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'poisson', "
+                f"but got {gene_likelihood!r}."
+            )
         super().__init__(
             n_input=n_input,
             n_batch=n_batch,

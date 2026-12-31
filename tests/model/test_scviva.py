@@ -290,3 +290,19 @@ def test_scviva_dispersion(coords_adata, dispersion):
     model = SCVIVA(coords_adata, dispersion=dispersion)
     model.train(max_epochs=2)
     assert model.is_trained
+
+
+@pytest.mark.parametrize("gene_likelihood", ["zinb", "nb", "poisson", "negative_binomial"])
+def test_scviva_gene_likelihood(scviva_adata, gene_likelihood):
+    SCVIVA.preprocessing_anndata(scviva_adata, k_nn=K_NN, **setup_kwargs)
+    SCVIVA.setup_anndata(scviva_adata, layer="counts", batch_key="batch", **setup_kwargs)
+    model = SCVIVA(scviva_adata, prior_mixture=False, gene_likelihood=gene_likelihood)
+    assert model.module.gene_likelihood in ("zinb", "nb", "poisson")
+    model.train(max_epochs=N_EPOCHS)
+
+
+def test_scviva_unknown_gene_likelihood_raises(scviva_adata):
+    SCVIVA.preprocessing_anndata(scviva_adata, k_nn=K_NN, **setup_kwargs)
+    SCVIVA.setup_anndata(scviva_adata, layer="counts", batch_key="batch", **setup_kwargs)
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        SCVIVA(scviva_adata, prior_mixture=False, gene_likelihood="unknown")
