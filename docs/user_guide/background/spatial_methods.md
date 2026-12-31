@@ -27,4 +27,13 @@ and scVIVA during training.
 ## SpatialData integration
 
 All models support [SpatialData](https://spatialdata.scverse.org) objects via
-`setup_spatialdata()` and `from_spatialdata()`.
+`setup_spatialdata()` and `from_spatialdata()`. Arguments of `setup_anndata()` are passed to
+`from_spatialdata()` as `setup_kwargs`:
+
+```python
+model = scviva.model.ResolVI.from_spatialdata(
+    sdata, region="section_1", setup_kwargs={"layer": "counts"}
+)
+```
+
+With `region`, the model holds a copy of the cells of that region (`model.adata`).

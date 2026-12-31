@@ -237,12 +237,14 @@ def _load_saved_diagvi_files(
         adata_path = os.path.join(dir_path, f"{file_name_prefix}adata_{name}.h5ad")
         if os.path.exists(adata_path):
             adatas[name] = ad.read_h5ad(adata_path)
-            var_names[name] = adatas[name].var_names
         else:
             adatas[name] = None
-            key = f"var_names_{name}"
-            if key in model:
-                var_names[name] = model[key]
+        # The names the model was trained on, to check the data it is loaded with.
+        key = f"var_names_{name}"
+        if key in model:
+            var_names[name] = model[key]
+        elif adatas[name] is not None:
+            var_names[name] = adatas[name].var_names
 
     model_state_dict = model["model_state_dict"]
     attr_dict = model["attr_dict"]

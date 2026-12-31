@@ -94,6 +94,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- {meth}`~scviva.model.base.SpatialBaseModel.from_spatialdata` always failed with `region`, because
+  it registered one copy of the region and built the model from another. `setup_spatialdata` now
+  returns the AnnData it registered (with `region`, a copy that was not accessible before), and
+  `from_spatialdata` gains `setup_kwargs` for the arguments of `setup_anndata`.
+- `DIAGVI.load` warns if the genes of the data differ from those the model was trained on. It
+  compared the names of the data with themselves, so the warning was never raised.
+- **resolVI with fewer than 6 spatial neighbors** failed when the model was created. The default
+  distance prior now uses the farthest neighbor in that case; it is unchanged for 6 or more.
 - **resolVI on panels of fewer than 50 genes:** `train()` failed with an invalid `Gamma` rate
   (`nan`), because the default background prior averaged over `n_genes // 50 = 0` genes. It now uses
   at least one gene. Priors of larger panels are unchanged.

@@ -65,7 +65,6 @@ def test_resolvi_neighbor_abundance():
 
     Uses a fresh adata (not the shared fixture) to avoid mutation from
     test_resolvi_compute_neighbors, which replaces index_neighbor with n_neighs=5.
-    compute_dataset_dependent_priors requires n_neighbors >= 6.
     """
     adata = _prepare_adata_with_neighbors(n_neighs=10)
     ResolVI.setup_anndata(adata, labels_key="labels")
@@ -83,7 +82,7 @@ def test_resolvi_train_validation_unsupported():
     # the hardcoded `train_size=1.0`), and `early_stopping` has no validation set to monitor.
     # Both must now raise a clear ValueError, while the supported settings still train.
     # Fresh adata (not the shared fixture): test_resolvi_compute_neighbors mutates it to
-    # n_neighs=5, and compute_dataset_dependent_priors requires n_neighbors >= 6.
+    # n_neighs=5.
     adata = _prepare_adata_with_neighbors()
     ResolVI.setup_anndata(adata)
     model = ResolVI(adata)
@@ -97,7 +96,7 @@ def test_resolvi_train_validation_unsupported():
 
 def test_resolvi_normalized_expression_gene_list():
     # Fresh adata (not the shared fixture): test_resolvi_compute_neighbors mutates it to
-    # n_neighs=5, and compute_dataset_dependent_priors requires n_neighbors >= 6.
+    # n_neighs=5.
     # Few cells: the importance estimator samples cell by cell, which dominates the runtime.
     adata = _prepare_adata_with_neighbors(batch_size=50)
     ResolVI.setup_anndata(adata, size_factor_key="cell_area")
@@ -386,3 +385,15 @@ def test_resolvi_panel_below_50_genes():
     assert np.isfinite(model.compute_dataset_dependent_priors()["background_ratio"])
     model.train(max_epochs=1)
     assert np.isfinite(model.get_latent_representation()).all()
+
+
+@pytest.mark.parametrize("n_neighbors", [1, 5])
+def test_resolvi_few_neighbors(n_neighbors):
+    """The distance prior falls back to the farthest neighbor with fewer than 6 of them."""
+    adata = _prepare_adata_with_neighbors(n_neighs=n_neighbors, batch_size=50)
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata)
+    expected = np.median(adata.obsm["distance_neighbor"].max(axis=1))
+    assert model.compute_dataset_dependent_priors()["median_distance"] == pytest.approx(expected)
+    model.train(max_epochs=1)
+    assert model.is_trained
