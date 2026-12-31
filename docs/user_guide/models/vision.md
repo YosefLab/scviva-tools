@@ -79,13 +79,14 @@ ha.vs.analyze_vision(signature_varm_key="signatures")
 
 VISION tests whether a signature score is spatially autocorrelated beyond random gene sets of the same size. Expression decoded by a model (DestVI `get_scale_for_ct`, ResolVI `get_normalized_expression`, gimVI imputed genes) is smooth by construction, so the random gene sets are smooth too and the test has little or no power. Prefer counts:
 
-- **DestVI** (spot deconvolution): {func}`~scviva.tools.vision.setup_adata_from_destvi` builds one observation per (spot, cell type) with the spot counts attributed to the cell type; test signatures within each cell type with {func}`~scviva.tools.vision.compute_signatures_per_group`, with the composition control (`regress_out_obsm_key`). See the `Visium_colon_DestVI_VISION` tutorial.
+- **DestVI** (spot deconvolution): {func}`~scviva.tools.vision.setup_adata_from_destvi` builds one observation per (spot, cell type) with the spot counts attributed to the cell type; test signatures within each cell type with {func}`~scviva.tools.vision.compute_signatures_per_group`, with the composition control (`regress_out_obsm_key`). `destvi_model.to_vision("spatial")` calls it on the data of the model. See the `Visium_colon_DestVI_VISION` tutorial.
 - **ResolVI** (segmentation spillover): {func}`~scviva.tools.vision.setup_adata_from_resolvi` gives the observed counts (`raw`) and the counts corrected for spillover from neighbouring cells (`corrected` and posterior draws). On `raw`, the markers of a cell's neighbours can look spatially organised within its cell type; the corrected counts remove most of these calls, at some cost in recall. Score cells with `raw` or `corrected`; the draws add sampling noise to per-cell scores.
 
     ```python
     import scviva.tools.vision as vision
 
-    vdata = vision.setup_adata_from_resolvi(adata, resolvi_model, n_samples=3)
+    # same as vision.setup_adata_from_resolvi(resolvi_model.adata, resolvi_model, n_samples=3)
+    vdata = resolvi_model.to_vision(n_samples=3)
     vision.load_signatures(vdata, gmt_files=["h.all.v7.symbols.gmt"])
     res = vision.compute_signatures_per_group(
         vdata,

@@ -761,6 +761,29 @@ class ResolVI(
             self.module.train(was_training)
         return out
 
+    def to_vision(self, adata: AnnData | None = None, **kwargs) -> AnnData:
+        """Build the AnnData to analyze the corrected counts of each cell with VISION.
+
+        Calls :func:`~scviva.tools.vision.setup_adata_from_resolvi`, which describes when to use
+        the observed counts, the corrected counts or the posterior draws.
+
+        Parameters
+        ----------
+        adata
+            AnnData with the cells of the model. If ``None``, uses the model's registered adata.
+        **kwargs
+            Further arguments of :func:`~scviva.tools.vision.setup_adata_from_resolvi`, e.g.
+            ``genes`` or ``n_samples``.
+
+        Returns
+        -------
+        New AnnData with the observed and the corrected counts as layers.
+        """
+        from scviva.tools.vision import setup_adata_from_resolvi
+
+        self._check_if_trained()
+        return setup_adata_from_resolvi(self.adata if adata is None else adata, self, **kwargs)
+
     def train(
         self,
         max_epochs: int = 50,
