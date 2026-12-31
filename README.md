@@ -22,7 +22,7 @@ See [docs/user_guide/models](docs/user_guide/models) for a full description of e
 pip install scviva-tools
 
 # Optional extras
-pip install "scviva-tools[spatial]"    # SpatialData + squidpy integration
+pip install "scviva-tools[spatial]"    # SpatialData integration, DIAGVI dependencies
 pip install "scviva-tools[rapids]"     # GPU-accelerated neighbor graphs (cuML/cuPy/cuGraph)
 pip install "scviva-tools[tutorials]"  # jupyter, matplotlib, seaborn
 pip install "scviva-tools[all]"        # everything above

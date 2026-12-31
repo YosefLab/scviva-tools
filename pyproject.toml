@@ -75,7 +75,6 @@ optional-dependencies.spatial = [
   "pynndescent",
   "seaborn",
   "spatialdata",
-  "squidpy",
   "torch-geometric",
 ]
 optional-dependencies.tpu = [ "torch-xla[tpu]" ]
@@ -92,6 +91,7 @@ optional-dependencies.tutorials = [
   "scrublet",
   "scviva-tools[spatial]",
   "seaborn",
+  "squidpy",
   "umap-learn",
 ]
 # ete3 (trees for the Harreman `compute_knn_graph(tree=...)`) imports the stdlib `cgi` module,

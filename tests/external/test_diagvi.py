@@ -1,4 +1,5 @@
 import sys
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -380,6 +381,24 @@ def test_diagvi_save_and_load_with_prefix_and_anndata(adata_seq, adata_spatial, 
     loaded_model = DIAGVI.load(save_path, prefix="diagvi_")
 
     assert loaded_model.input_names == model.input_names
+
+
+@pytest.mark.parametrize("save_anndata", [False, True])
+def test_diagvi_load_warns_on_different_var_names(
+    adata_seq, adata_spatial, tmp_path, save_anndata
+):
+    model = make_model(adata_seq, adata_spatial)
+    save_path = tmp_path / "diagvi_var_names"
+    model.save(save_path, save_anndata=save_anndata)
+
+    match = "does not match var_names"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=f".*{match}")
+        DIAGVI.load(save_path, adatas={"diss": adata_seq, "spatial": adata_spatial})
+
+    reordered = adata_seq[:, ::-1].copy()
+    with pytest.warns(UserWarning, match=match):
+        DIAGVI.load(save_path, adatas={"diss": reordered, "spatial": adata_spatial})
 
 
 # =============================================================================
