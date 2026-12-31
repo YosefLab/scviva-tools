@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   false-positive rate 0.17 among pairs null with the measured genes; parametric precision 0.11),
   while 10 count draws combined with Rubin's rules kept the false-positive rate at 0.03 (0.001
   parametric), with precision 0.73 (0.68) and recall 0.40 instead of 0.76.
+  The `gimvi_tutorial` gains a section that imputes the database genes of the osmFISH cortex
+  data from the full cortex reference and tests them with Harreman, with an alignment check and
+  the limits of a 33-gene panel. With many reference-only genes, gimVI aligned the datasets
+  poorly at the default `kappa=5`; the tutorial trains with `kappa=50`.
 - `scviva.tools.harreman.tools.compute_cell_communication_posterior`: the cell type-agnostic
   counterpart of `compute_ct_cell_communication_posterior`. It tests every posterior draw with
   the same permutations and combines each permutation side (Rubin's rules, or an exact
