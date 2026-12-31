@@ -30,8 +30,14 @@ from scvi.model.base._de_core import _de_core
 from scvi.train._config import merge_kwargs
 from scvi.utils import de_dsp, setup_anndata_dsp, track
 
-from scviva.model.base import SpatialBaseModel, SpatialNeighborhoodMixin, SpatialPredictiveMixin
+from scviva.model.base import (
+    SpatialBaseModel,
+    SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
+    SpatialPredictiveMixin,
+)
 from scviva.module._resolvae import RESOLVAE
+from scviva.utils import spatial_knn
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -44,10 +50,16 @@ logger = logging.getLogger(__name__)
 # Bump when ``_prepare_data`` changes the neighbors it computes, so that neighbors cached in
 # ``adata.uns["_resolvi_prepare_data_config"]`` by an older version are recomputed.
 _PREPARE_DATA_VERSION = 3
+# Stored there instead for neighbors from ``ResolVI.compute_neighbors``.
+_COMPUTE_NEIGHBORS_CONFIG = {
+    "source": "compute_neighbors",
+    "neighbor_algorithm_version": _PREPARE_DATA_VERSION,
+}
 
 
 class ResolVI(
     SpatialNeighborhoodMixin,
+    SpatialNicheMixin,
     SpatialPredictiveMixin,
     SpatialBaseModel,
     PyroSviTrainMixin,
@@ -111,6 +123,7 @@ class ResolVI(
     """
 
     _module_cls = RESOLVAE
+    _squared_neighbor_distances = True
     _block_parameters = []
 
     def __init__(
@@ -193,7 +206,7 @@ class ResolVI(
         self.init_params_ = self._get_init_params(locals())
 
     # ------------------------------------------------------------------ #
-    # Pyro-specific overrides of SpatialPredictiveMixin defaults
+    # Pyro posterior sampling
     # ------------------------------------------------------------------ #
 
     def _module_device(self):
@@ -596,6 +609,158 @@ class ResolVI(
         else:
             return exprs
 
+    @torch.inference_mode()
+    def sample_corrected_counts(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        gene_list: Sequence[str] | None = None,
+        n_samples: int = 1,
+        sample_latent: bool = True,
+        sample_counts: bool = True,
+        reassign_diffusion: bool = False,
+        seed: int | None = None,
+        batch_size: int | None = None,
+    ) -> np.ndarray:
+        r"""Sample the observed counts of each cell that come from the cell itself.
+
+        The model writes the counts :math:`x_{ng}` of cell :math:`n` and gene :math:`g` as
+        Poisson with a rate that is the sum of three sources: the cell's own expression
+        :math:`\pi^{\mathrm{true}}_n \rho_{ng}`, the expression diffusing in from its spatial
+        neighbours :math:`\sum_k v_{nk} \rho_{kg}`, and background :math:`b_{ng}`. Given the
+        rates, the counts split between the sources as
+        :math:`\mathrm{Multinomial}(x_{ng}, (\pi^{\mathrm{true}}_n \rho_{ng}, v_{n1}\rho_{1g},
+        \dots, b_{ng}) / \mathrm{total})`. The part of the cell itself is returned: integer
+        counts with ``sample_counts=True``, their expectation :math:`x_{ng}
+        \pi^{\mathrm{true}}_n \rho_{ng} / \mathrm{total}` otherwise. Unlike
+        :meth:`get_normalized_expression` these are the cell's observed counts, with the
+        contamination removed, so count models (Hotspot, the parametric tests of Harreman)
+        apply to them.
+
+        The rates are the model's mean rates (the negative binomial noise of the cell's own and
+        diffused expression is not split). Each draw runs the guide and the model once: the
+        mixture proportions come from their encoder, the latent of the cell from
+        :math:`q(z \mid x)` (its mean with ``sample_latent=False``) and the latent of every
+        neighbour is drawn from its posterior, as in training.
+
+        Parameters
+        ----------
+        adata
+            AnnData object registered with the model. If ``None``, the model's AnnData.
+        indices
+            Indices of the cells to return. If ``None``, all cells. The neighbours of the
+            cells are read from the whole AnnData.
+        gene_list
+            Genes to return (default: all genes).
+        n_samples
+            Number of posterior draws.
+        sample_latent
+            Draw the latent of each cell from :math:`q(z \mid x)`; otherwise use its mean.
+        sample_counts
+            Draw integer counts. Otherwise return the expected counts of the cell itself.
+        reassign_diffusion
+            Give the counts that diffused into a cell back to the neighbour they came from,
+            instead of dropping them. Requires ``indices=None`` (the neighbours are indexed in
+            the full AnnData).
+        seed
+            Seed of the draws (``torch`` and ``pyro``).
+        batch_size
+            Minibatch size. Defaults to ``scvi.settings.batch_size``.
+
+        Returns
+        -------
+        Array of shape ``(n_samples, n_cells, n_genes)`` (float32).
+        """
+        from pyro import poutine
+        from scvi.model._utils import parse_device_args
+
+        adata = self._validate_anndata(adata)
+        if reassign_diffusion and indices is not None:
+            raise ValueError("reassign_diffusion=True needs indices=None.")
+        n_all = adata.n_obs
+        if indices is None:
+            indices = np.arange(n_all)
+        indices = np.asarray(indices)
+        gene_mask = (
+            np.ones(adata.n_vars, dtype=bool)
+            if gene_list is None
+            else np.asarray(adata.var_names.isin(gene_list))
+        )
+        if seed is not None:
+            pyro.set_rng_seed(seed)
+
+        _, _, device = parse_device_args(
+            accelerator="auto",
+            devices="auto",
+            return_device="torch",
+            validate_single_device=True,
+        )
+        was_training = self.module.training
+        self.module.eval()
+        scdl = self._make_data_loader(
+            adata=adata, indices=indices, batch_size=batch_size, shuffle=False
+        )
+        n_genes = int(gene_mask.sum())
+        out = np.zeros((n_samples, len(indices), n_genes), dtype=np.float32)
+        gm = torch.as_tensor(gene_mask, device=device)
+        try:
+            start = 0
+            for tensors in scdl:
+                _, kw = self.module._get_fn_args_from_batch(tensors, load_neighbors=True)
+                kw = {k: v.to(device) if v is not None else v for k, v in kw.items()}
+                x = kw["x"]
+                nb = x.shape[0]
+                model = pyro.condition(self.module.model_unconditioned, data={"obs": x})
+                # Rows of the batch in ``out``: the loader is not shuffled (``ind_x`` holds
+                # category codes, not positions). With ``reassign_diffusion`` all cells are
+                # loaded, so these are also the cells' positions, as in ``index_neighbor``.
+                own_rows = np.arange(start, start + nb)
+                if reassign_diffusion:
+                    idx_n = tensors["index_neighbor"].long()
+                for d in range(n_samples):
+                    guide_tr = poutine.trace(self.module.guide).get_trace(**kw)
+                    if not sample_latent:
+                        node = guide_tr.nodes["latent"]
+                        node["value"] = node["fn"].mean
+                    tr = poutine.trace(poutine.replay(model, trace=guide_tr)).get_trace(**kw)
+                    nodes = tr.nodes
+                    own = nodes["true_mixture_proportion"]["value"] * nodes["px_rate"]["value"]
+                    v = nodes["diffusion_proportion_per_neighbor"]["value"]  # (B, K, 1)
+                    diff_k = v * nodes["px_rate_n"]["value"]  # (B, K, G)
+                    bg = nodes["background"]["value"]
+                    total = own + diff_k.sum(1) + bg
+                    total = torch.clamp(total, min=1e-12)
+                    p_own = own / total
+                    if sample_counts:
+                        c_own = torch.distributions.Binomial(total_count=x, probs=p_own).sample()
+                    else:
+                        c_own = x * p_own
+                    out[d, own_rows] += c_own[:, gm].cpu().numpy()
+                    if reassign_diffusion:
+                        p_k = diff_k / total.unsqueeze(1)  # (B, K, G)
+                        if sample_counts:
+                            # sequential binomials = multinomial over (own, neighbours, rest)
+                            left = x - c_own
+                            rest = torch.clamp(1.0 - p_own, min=1e-12)
+                            parts = []
+                            for k in range(p_k.shape[1]):
+                                q = torch.clamp(p_k[:, k] / rest, 0.0, 1.0)
+                                c_k = torch.distributions.Binomial(
+                                    total_count=left, probs=q
+                                ).sample()
+                                parts.append(c_k)
+                                left = left - c_k
+                                rest = torch.clamp(rest - p_k[:, k], min=1e-12)
+                            c_k = torch.stack(parts, 1)
+                        else:
+                            c_k = x.unsqueeze(1) * p_k
+                        dest = idx_n.reshape(-1).cpu().numpy()
+                        np.add.at(out[d], dest, c_k[..., gm].reshape(-1, n_genes).cpu().numpy())
+                start += nb
+        finally:
+            self.module.train(was_training)
+        return out
+
     def train(
         self,
         max_epochs: int = 50,
@@ -706,6 +871,26 @@ class ResolVI(
             **kwargs,
         )
 
+    @classmethod
+    def compute_neighbors(cls, adata: AnnData, *args, **kwargs) -> None:
+        """Compute the nearest spatial neighbors of every cell and store them in ``adata.obsm``.
+
+        :meth:`setup_anndata` then uses these neighbors instead of computing its own, unless
+        ``prepare_data_kwargs`` is passed.
+
+        Parameters
+        ----------
+        adata
+            AnnData object with spatial coordinates.
+        *args
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`.
+        **kwargs
+            See :meth:`~scviva.model.base.SpatialNeighborhoodMixin.compute_neighbors`, e.g.
+            ``n_neighs`` or ``sample_key``.
+        """
+        super().compute_neighbors(adata, *args, **kwargs)
+        adata.uns["_resolvi_prepare_data_config"] = dict(_COMPUTE_NEIGHBORS_CONFIG)
+
     @staticmethod
     def _prepare_data(
         adata: AnnData,
@@ -733,77 +918,19 @@ class ResolVI(
         if slice_key is not None:
             batch_key = slice_key
         try:
-            from sklearn.neighbors import NearestNeighbors
-        except ImportError as err:
-            raise ImportError("Please install scikit-learn -- `pip install scikit-learn`") from err
+            import rapids_singlecell  # noqa: F401
 
-        try:
-            import rapids_singlecell
+            backend = "rapids"
         except ImportError:
-            rapids_singlecell = None
+            backend = "sklearn"
 
-        if batch_key is None:
-            indices = [np.arange(adata.n_obs)]
-        else:
-            indices = [
-                np.where(adata.obs[batch_key] == i)[0] for i in adata.obs[batch_key].unique()
-            ]
-
-        distance_neighbor = 1e6 * np.ones([adata.n_obs, n_neighbors])
-        index_neighbor = np.zeros([adata.n_obs, n_neighbors], dtype=int)
-
-        for index in indices:
-            if rapids_singlecell is None:
-                # Exact search on the coordinates. Only the neighbor indices and distances
-                # are needed, so this skips the connectivity graph that
-                # ``scanpy.pp.neighbors`` builds on top of them, and the copy of the
-                # expression data that subsetting the AnnData would make.
-                coordinates = np.asarray(adata.obsm[spatial_rep])[index]
-                # One more than needed, as each cell is its own nearest neighbor.
-                distances, index_neighbor_batch = (
-                    NearestNeighbors(n_neighbors=n_neighbors + 1)
-                    .fit(coordinates)
-                    .kneighbors(coordinates)
-                )
-                # Drop each cell's entry for itself. It is not always in the first column
-                # (cells with identical coordinates), and is missing altogether when more
-                # than ``n_neighbors`` other cells share the coordinates: drop the last
-                # column for those.
-                keep = index_neighbor_batch != np.arange(len(index))[:, None]
-                keep[keep.all(axis=1), -1] = False
-                index_neighbor_batch = index_neighbor_batch[keep].reshape(-1, n_neighbors)
-                distance_neighbor[index, :] = distances[keep].reshape(-1, n_neighbors) ** 2
-                index_neighbor[index, :] = index[index_neighbor_batch]
-                continue
-
-            from scipy.sparse import csr_matrix
-            from sklearn.neighbors import sort_graph_by_row_values
-            from sklearn.neighbors._base import _kneighbors_from_graph
-
-            sub_data = adata[index].copy()
-            rapids_singlecell.pp.neighbors(
-                sub_data, n_neighbors=n_neighbors + 5, use_rep=spatial_rep
-            )
-            # Square element-wise (``**`` on a sparse matrix is the matrix power D @ D),
-            # then sort each row by distance: ``_kneighbors_from_graph`` keeps the first
-            # ``n_neighbors`` stored entries per row.
-            distances = sub_data.obsp["distances"].power(2).tocoo()
-            # Drop each cell's entry for itself, which would otherwise be kept as the
-            # nearest "neighbor" below.
-            not_self = distances.row != distances.col
-            distances = csr_matrix(
-                (
-                    distances.data[not_self],
-                    (distances.row[not_self], distances.col[not_self]),
-                ),
-                shape=distances.shape,
-            )
-            distances = sort_graph_by_row_values(distances, warn_when_not_sorted=False)
-
-            distance_neighbor[index, :], index_neighbor_batch = _kneighbors_from_graph(
-                distances, n_neighbors, return_distance=True
-            )
-            index_neighbor[index, :] = index[index_neighbor_batch]
+        index_neighbor, distance_neighbor = spatial_knn(
+            adata.obsm[spatial_rep],
+            n_neighbors,
+            samples=None if batch_key is None else adata.obs[batch_key],
+            squared=True,
+            backend=backend,
+        )
 
         adata.obsm["X_spatial"] = adata.obsm[spatial_rep]
         adata.obsm["index_neighbor"] = index_neighbor
@@ -836,8 +963,10 @@ class ResolVI(
             Key in ``adata.obs`` corresponding to pre-computed size factors.
         %(param_cat_cov_keys)s
         prepare_data
-            If ``True``, automatically compute spatial neighbors via :meth:`_prepare_data`.
-            Set to ``False`` if neighbors are already in ``adata.obsm``.
+            If ``True``, automatically compute spatial neighbors via :meth:`_prepare_data`,
+            unless they come from :meth:`compute_neighbors` and ``prepare_data_kwargs`` is not
+            given. Set to ``False`` if neighbors are already in ``adata.obsm``, with squared
+            distances.
         prepare_data_kwargs
             Keyword args for :meth:`_prepare_data` (e.g. ``n_neighbors``, ``spatial_rep``).
         %(param_unlabeled_category)s
@@ -850,8 +979,8 @@ class ResolVI(
             "Please filter cells with less than 5 counts prior to running ResolVI."
         )
         if prepare_data:
-            if prepare_data_kwargs is None:
-                prepare_data_kwargs = {}
+            use_computed = not prepare_data_kwargs
+            prepare_data_kwargs = prepare_data_kwargs or {}
             spatial_rep = prepare_data_kwargs.get("spatial_rep", "X_spatial")
             # The version marker invalidates neighbors cached by older releases.
             effective_config = {
@@ -860,12 +989,23 @@ class ResolVI(
                 "neighbor_algorithm_version": _PREPARE_DATA_VERSION,
             }
             stored_config = adata.uns.get("_resolvi_prepare_data_config", None)
+            from_compute_neighbors = use_computed and stored_config == _COMPUTE_NEIGHBORS_CONFIG
             neighbors_valid = (
-                stored_config == effective_config
+                (from_compute_neighbors or stored_config == effective_config)
                 and "index_neighbor" in adata.obsm
                 and "distance_neighbor" in adata.obsm
                 and int(adata.obsm["index_neighbor"].max()) < adata.n_obs
             )
+            if neighbors_valid and from_compute_neighbors and batch_key is not None:
+                batches = adata.obs[batch_key].to_numpy()
+                if (batches[adata.obsm["index_neighbor"]] != batches[:, None]).any():
+                    warnings.warn(
+                        f"The neighbors from `compute_neighbors` cross batches of '{batch_key}'. "
+                        "If the batches are different slides, call `compute_neighbors` with "
+                        "`sample_key`.",
+                        UserWarning,
+                        stacklevel=settings.warnings_stacklevel,
+                    )
             if not neighbors_valid and spatial_rep in adata.obsm:
                 print(
                     "Preparing data for training. This may take a while. "
@@ -918,7 +1058,8 @@ class ResolVI(
         n_small_genes
             Number of lowest-total-count genes whose per-cell mean expression (relative to the
             cell's mean expression over all genes) is averaged to estimate the background ratio.
-            If ``None``, defaults to ``n_genes // 50``.
+            If ``None``, defaults to ``n_genes // 50``, and to one gene for panels of fewer than
+            50 genes.
 
         Returns
         -------
@@ -926,7 +1067,7 @@ class ResolVI(
         ``"mean_log_counts"`` and ``"std_log_counts"``.
         """
         x = self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
-        n_small_genes = x.shape[1] // 50 if n_small_genes is None else int(n_small_genes)
+        n_small_genes = max(1, x.shape[1] // 50) if n_small_genes is None else int(n_small_genes)
         smallest_means = x[:, np.array(x.sum(0)).flatten().argsort()[:n_small_genes]].mean(
             1
         ) / np.array(x.mean(1))
@@ -937,7 +1078,9 @@ class ResolVI(
         background_ratio = float(np.mean(np.array(smallest_means)))
 
         distance = self.adata_manager.get_from_registry("distance_neighbor")
-        median_distance = float(np.median(np.partition(distance, 5)[:, 5]))
+        # Distance to the 6th nearest neighbor, or to the farthest one if there are fewer.
+        kth = min(5, distance.shape[1] - 1)
+        median_distance = float(np.median(np.partition(distance, kth)[:, kth]))
         log_library_size = np.log1p(np.array(x.sum(1)))
         mean_log_counts = float(np.median(log_library_size))
         std_log_counts = float(np.std(log_library_size))
@@ -1157,6 +1300,129 @@ class ResolVI(
         )
 
         return result
+
+    @torch.inference_mode()
+    def get_neighbor_abundance(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        neighbor_key: str | None = None,
+        n_samples: int = 1,
+        n_samples_overall: int = None,
+        batch_size: int | None = None,
+        summary_frequency: int = 2,
+        weights: str | None = None,
+        return_mean: bool = True,
+        return_numpy: bool | None = None,
+        **kwargs,
+    ) -> np.ndarray | pd.DataFrame:
+        r"""Returns the abundance of cell-types within spatial proximity of center cells.
+
+        This is the abundance predicted by the model, from posterior samples.
+
+        Parameters
+        ----------
+        adata
+            AnnData object. If ``None``, uses the model's registered adata.
+        indices
+            Cell indices. If ``None``, all cells are used.
+        neighbor_key
+            Obsm key containing the spatial neighbors of each cell.
+        n_samples
+            Number of posterior samples.
+        n_samples_overall
+            Number of posterior samples. Overrides ``n_samples``.
+        batch_size
+            Minibatch size for data loading.
+        summary_frequency
+            Compute summary after this many batches (reduces memory footprint).
+        weights
+            Spatial weights per neighbor. If ``None``, no spatial weighting is applied.
+        return_mean
+            Return the mean over samples.
+        return_numpy
+            Return :class:`~numpy.ndarray` instead of :class:`~pandas.DataFrame`.
+        **kwargs
+            Additional keyword arguments (ignored, for compatibility).
+
+        Returns
+        -------
+        Cell-type abundance array or DataFrame of shape ``(n_cells, n_cell_types)``.
+        """
+        if adata:
+            assert neighbor_key is not None, "Must provide `neighbor_key` if `adata` is provided."
+        adata = self._validate_anndata(adata)
+        if indices is None:
+            indices = np.arange(adata.n_obs)
+        if neighbor_key is None:
+            neighbor_key = self.adata_manager.registry["field_registries"]["index_neighbor"][
+                "data_registry"
+            ]["attr_key"]
+            neighbor_obsm = adata.obsm[neighbor_key]
+        else:
+            neighbor_obsm = adata.obsm[neighbor_key]
+        n_neighbors = neighbor_obsm.shape[-1]
+
+        if n_samples > 1 and return_mean is False:
+            if return_numpy is False:
+                warnings.warn(
+                    "`return_numpy` must be `True` if `n_samples > 1` and `return_mean` "
+                    "is `False`, returning an `np.ndarray`.",
+                    UserWarning,
+                    stacklevel=settings.warnings_stacklevel,
+                )
+            return_numpy = True
+
+        if batch_size is not None and batch_size % n_neighbors != 0:
+            raise ValueError("Batch size must be divisible by the number of neighbors.")
+        if batch_size is None:
+            # Cap so the batch never exceeds n_obs (guide uses subsample_size=batch_size
+            # on a plate of size n_obs — exceeding n_obs would raise a Pyro error).
+            raw = n_neighbors * settings.batch_size
+            capped = (min(raw, adata.n_obs) // n_neighbors) * n_neighbors
+            batch_size = max(capped, n_neighbors)  # at least one cell's worth
+        indices_ = neighbor_obsm[indices].reshape(-1)
+        dl = self._make_data_loader(
+            adata=adata, indices=indices_, shuffle=False, batch_size=batch_size
+        )
+
+        # The data loader already iterates over the neighbors of the requested cells. Their
+        # predicted cell type only depends on their own latent, and the corrected model has no
+        # diffusion, so do not also fetch and encode the neighbors of each neighbor.
+        with self.module.skip_neighbors():
+            sampled_prediction = self.sample_posterior(
+                input_dl=dl,
+                model=self.module.model_corrected,
+                return_sites=["probs_prediction"],
+                summary_frequency=summary_frequency,
+                num_samples=n_samples,
+                return_samples=True,
+            )
+        flat_neighbor_abundance_ = sampled_prediction["posterior_samples"]["probs_prediction"]
+        neighbor_abundance_ = flat_neighbor_abundance_.reshape(
+            n_samples, len(indices), n_neighbors, -1
+        )
+        neighbor_abundance = np.average(neighbor_abundance_, axis=-2, weights=weights)
+
+        if return_mean:
+            neighbor_abundance = np.mean(neighbor_abundance, axis=0)
+
+        if n_samples_overall is not None:
+            neighbor_abundance = neighbor_abundance.reshape(-1, neighbor_abundance.shape[-1])
+            n_samples_ = neighbor_abundance.shape[0]
+            ind_ = np.random.choice(n_samples_, n_samples_overall, replace=True)
+            neighbor_abundance = neighbor_abundance[ind_]
+
+        if return_numpy is None or return_numpy is False:
+            assert return_mean, "Only numpy output is supported when `return_mean` is False."
+            n_labels = len(neighbor_abundance[-1])
+            return pd.DataFrame(
+                neighbor_abundance,
+                columns=self._get_label_names()[:n_labels],
+                index=adata.obs_names[indices],
+            )
+        else:
+            return neighbor_abundance
 
     def predict(
         self,

@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import logging
 import os
-import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from scvi import REGISTRY_KEYS, settings
+from scvi import REGISTRY_KEYS
 from scvi.data import AnnDataManager
 from scvi.data._compat import registry_from_setup_dict
-from scvi.data._constants import _MODEL_NAME_KEY, _SETUP_ARGS_KEY
 from scvi.data.fields import CategoricalObsField, LayerField
 from scvi.dataloaders import DataSplitter
 from scvi.distributions import NegativeBinomial, ZeroInflatedNegativeBinomial
@@ -22,11 +20,12 @@ from scvi.train._config import merge_kwargs
 from scvi.utils import setup_anndata_dsp
 from scvi.utils._docstrings import devices_dsp
 
+from scviva.model.base._multi_anndata_mixin import MultiAnnDataMixin
 from scviva.model.base._spatial_base import SpatialBaseModel
 from scviva.model.utils._dataloaders import CyclicMultiDataLoader as TrainDL
 from scviva.model.utils._gimvi_utils import (
     _load_legacy_saved_gimvi_files,
-    _load_saved_gimvi_files,
+    _warn_no_saved_adata,
 )
 from scviva.module._jvae import JVAE
 from scviva.train._gimvi_trainingplans import GIMVITrainingPlan
@@ -45,7 +44,7 @@ def _unpack_tensors(tensors):
     return x, batch_index, y
 
 
-class GIMVI(SpatialBaseModel):
+class GIMVI(MultiAnnDataMixin, SpatialBaseModel):
     """Joint VAE for imputing missing genes in spatial data :cite:p:`Lopez19`.
 
     Learns a joint latent space for paired scRNA-seq and spatial transcriptomics
@@ -84,6 +83,9 @@ class GIMVI(SpatialBaseModel):
 
     1. :doc:`/tutorials/gimvi_tutorial`
     """
+
+    _adata_names = ("seq", "spatial")
+    _var_names_key = "{}_var_names"
 
     def __init__(
         self,
@@ -176,7 +178,7 @@ class GIMVI(SpatialBaseModel):
         table_key: str = "table",
         region: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> AnnData:
         """Register the *spatial* adata component from a SpatialData object.
 
         Calls :meth:`setup_anndata` on the extracted table. The scRNA-seq
@@ -192,8 +194,12 @@ class GIMVI(SpatialBaseModel):
             Region name to subset (stored in ``sdata[table_key].obs``).
         **kwargs
             Passed to :meth:`setup_anndata`.
+
+        Returns
+        -------
+        The registered spatial AnnData, to construct the model with.
         """
-        super().setup_spatialdata(sdata, table_key=table_key, region=region, **kwargs)
+        return super().setup_spatialdata(sdata, table_key=table_key, region=region, **kwargs)
 
     # ------------------------------------------------------------------ #
     # Training
@@ -541,73 +547,6 @@ class GIMVI(SpatialBaseModel):
     # Save / Load
     # ------------------------------------------------------------------ #
 
-    def save(
-        self,
-        dir_path: str,
-        prefix: str | None = None,
-        overwrite: bool = False,
-        save_anndata: bool = False,
-        save_kwargs: dict | None = None,
-        **anndata_write_kwargs,
-    ):
-        """Save the state of the model.
-
-        Parameters
-        ----------
-        dir_path
-            Path to a directory.
-        prefix
-            Prefix to prepend to saved file names.
-        overwrite
-            Overwrite existing data or not.
-        save_anndata
-            If True, also saves the anndata objects.
-        save_kwargs
-            Keyword arguments passed into :func:`~torch.save`.
-        **anndata_write_kwargs
-            Keyword arguments passed into :meth:`~anndata.AnnData.write` when
-            ``save_anndata=True``.
-        """
-        if not os.path.exists(dir_path) or overwrite:
-            os.makedirs(dir_path, exist_ok=overwrite)
-        else:
-            raise ValueError(
-                f"{dir_path} already exists. Provide a non-existing directory for saving."
-            )
-
-        file_name_prefix = prefix or ""
-        save_kwargs = save_kwargs or {}
-
-        seq_adata = self.adatas[0]
-        spatial_adata = self.adatas[1]
-        if save_anndata:
-            seq_adata.write(
-                os.path.join(dir_path, f"{file_name_prefix}adata_seq.h5ad"),
-                **anndata_write_kwargs,
-            )
-            spatial_adata.write(
-                os.path.join(dir_path, f"{file_name_prefix}adata_spatial.h5ad"),
-                **anndata_write_kwargs,
-            )
-
-        model_state_dict = self.module.state_dict()
-        seq_var_names = seq_adata.var_names.astype(str).to_numpy()
-        spatial_var_names = spatial_adata.var_names.astype(str).to_numpy()
-
-        user_attributes = self._get_user_attributes()
-        user_attributes = {a[0]: a[1] for a in user_attributes if a[0][-1] == "_"}
-
-        torch.save(
-            {
-                "model_state_dict": model_state_dict,
-                "seq_var_names": seq_var_names,
-                "spatial_var_names": spatial_var_names,
-                "attr_dict": user_attributes,
-            },
-            os.path.join(dir_path, f"{file_name_prefix}model.pt"),
-            **save_kwargs,
-        )
-
     @classmethod
     def convert_legacy_save(
         cls,
@@ -706,73 +645,26 @@ class GIMVI(SpatialBaseModel):
         -------
         Model with loaded state dictionaries.
         """
-        _, _, device = parse_device_args(
-            accelerator=accelerator,
-            devices=device,
-            return_device="torch",
-        )
-
-        (
-            attr_dict,
-            seq_var_names,
-            spatial_var_names,
-            model_state_dict,
-            loaded_adata_seq,
-            loaded_adata_spatial,
-        ) = _load_saved_gimvi_files(
+        return cls._load_multi_anndata(
             dir_path,
-            adata_seq is None,
-            adata_spatial is None,
+            {"seq": adata_seq, "spatial": adata_spatial},
+            accelerator=accelerator,
+            device=device,
             prefix=prefix,
-            map_location=device,
             backup_url=backup_url,
         )
-        adata_seq = loaded_adata_seq or adata_seq
-        adata_spatial = loaded_adata_spatial or adata_spatial
-        adatas = [adata_seq, adata_spatial]
-        var_names = [seq_var_names, spatial_var_names]
 
-        for i, adata in enumerate(adatas):
-            saved_var_names = var_names[i]
-            user_var_names = adata.var_names.astype(str)
-            if not np.array_equal(saved_var_names, user_var_names):
-                warnings.warn(
-                    "var_names for adata passed in does not match var_names of adata "
-                    "used to train the model. For valid results, the vars need to be the "
-                    "same and in the same order as the adata used to train the model.",
-                    UserWarning,
-                    stacklevel=settings.warnings_stacklevel,
-                )
+    def _get_named_adatas(self) -> dict[str, AnnData]:
+        return dict(zip(self._adata_names, self.adatas, strict=True))
 
-        registries = attr_dict.pop("registries_")
-        for adata, registry in zip(adatas, registries, strict=True):
-            if _MODEL_NAME_KEY in registry and registry[_MODEL_NAME_KEY] != cls.__name__:
-                raise ValueError("It appears you are loading a model from a different class.")
-            if _SETUP_ARGS_KEY not in registry:
-                raise ValueError(
-                    "Saved model does not contain original setup inputs. "
-                    "Cannot load the original setup."
-                )
-            cls.setup_anndata(adata, source_registry=registry, **registry[_SETUP_ARGS_KEY])
+    @classmethod
+    def _init_from_saved(cls, adatas, init_params):
+        return cls(adatas["seq"], adatas["spatial"], **init_params)
 
-        init_params = attr_dict.pop("init_params_")
-        if "non_kwargs" in init_params.keys():
-            non_kwargs = init_params["non_kwargs"]
-            kwargs = init_params["kwargs"]
-            kwargs = {k: v for (i, j) in kwargs.items() for (k, v) in j.items()}
-        else:
-            non_kwargs = {k: v for k, v in init_params.items() if not isinstance(v, dict)}
-            kwargs = {k: v for k, v in init_params.items() if isinstance(v, dict)}
-            kwargs = {k: v for (i, j) in kwargs.items() for (k, v) in j.items()}
-        model = cls(adata_seq, adata_spatial, **non_kwargs, **kwargs)
-
-        for attr, val in attr_dict.items():
-            setattr(model, attr, val)
-
-        model.module.load_state_dict(model_state_dict)
-        model.module.eval()
-        model.to_device(device)
-        return model
+    @classmethod
+    def _handle_missing_adatas(cls, names):
+        for _ in names:
+            _warn_no_saved_adata()
 
     # ------------------------------------------------------------------ #
     # AnnData setup

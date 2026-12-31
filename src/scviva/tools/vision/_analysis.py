@@ -19,6 +19,7 @@ import pandas as pd
 from scvi.utils import dependencies
 
 from scviva.tools._accessor import adata_delegate
+from scviva.tools._analysis_base import AccessorBase, AnalysisBase
 from scviva.tools.vision._constants import (
     CLUSTERS_OBS_KEY,
     META_DIFFERENTIAL_UNS_KEY,
@@ -91,7 +92,7 @@ def _categories(col: pd.Series) -> pd.Index:
     return col.astype("category").cat.categories
 
 
-class VisionAnalysis:
+class VisionAnalysis(AnalysisBase):
     """Unsupervised transcriptome analysis and gene-signature scoring.
 
     Computes a cell neighbor-weight graph, per-cell gene-signature scores,
@@ -140,23 +141,20 @@ class VisionAnalysis:
     >>> va.setup()
     """
 
+    _step_prerequisites = _STEP_PREREQUISITES
+    _short_name = "va"
+
     def __init__(
         self,
         adata: AnnData,
         norm_data_key: str | None = None,
         protein_obsm_key: str | None = None,
     ) -> None:
-        from anndata import AnnData as _AnnData
-
-        if not isinstance(adata, _AnnData):
-            raise TypeError(f"Expected AnnData, got {type(adata).__name__}")
-
-        self._adata = adata
+        super().__init__(adata)
         self._norm_data_key = norm_data_key
         self._protein_obsm_key = protein_obsm_key
         self._signature_varm_key: str | None = None
         self._signature_names_uns_key: str | None = None
-        self._completed_steps: set[str] = set()
 
         # Derived state cached across compute_differential_expression() calls.
         # Declared upfront (unlike visionpy's AnnDataAccessor, which set these
@@ -188,22 +186,7 @@ class VisionAnalysis:
         ]
         return cat_cols, numeric_cols
 
-    # ── Prerequisite checking ────────────────────────────────────────────────
-
-    def _require(self, step: str) -> None:
-        prereq = _STEP_PREREQUISITES.get(step)
-        if prereq is not None and prereq not in self._completed_steps:
-            raise RuntimeError(
-                f"{step}() requires {prereq}() to be run first. "
-                f"Call va.{prereq}() before continuing."
-            )
-
     # ── Properties ────────────────────────────────────────────────────────────
-
-    @property
-    def adata(self) -> AnnData:
-        """The working AnnData object."""
-        return self._adata
 
     @property
     def norm_data_key(self) -> str | None:
@@ -225,11 +208,6 @@ class VisionAnalysis:
         if STEP_SETUP not in self._completed_steps:
             raise RuntimeError("No results available. Run va.setup() first, then analysis steps.")
         return VisionResults.from_adata_uns(self._adata.uns, self._adata.obsm)
-
-    @property
-    def is_set_up(self) -> bool:
-        """True if :meth:`setup` has been called."""
-        return STEP_SETUP in self._completed_steps
 
     @property
     def has_signatures(self) -> bool:
@@ -1319,7 +1297,7 @@ class VisionAnalysis:
 # ── Accessor classes ──────────────────────────────────────────────────────────
 
 
-class VisionToolsAccessor:
+class VisionToolsAccessor(AccessorBase):
     """Lower-level VISION tool functions accessible as ``va.tl.<method>``.
 
     Created automatically by :class:`~scviva.tools.vision.VisionAnalysis`;
@@ -1327,15 +1305,9 @@ class VisionToolsAccessor:
 
     Parameters
     ----------
-    va
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, va: VisionAnalysis) -> None:
-        self._va = va
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._va._adata
 
     compute_knn_weights = adata_delegate(
         "scviva.tools.vision.tools.knn", "compute_knn_weights_anndata"

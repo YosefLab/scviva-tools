@@ -47,8 +47,8 @@ larger datasets).
 
 ### Do I need squidpy installed?
 
-squidpy is required for the default `backend="squidpy"` in `compute_neighbors`. Install it with
-`pip install "scviva-tools[spatial]"`. A RAPIDS GPU backend is also available.
+No. The models find spatial neighbors with scikit-learn, or on the GPU with RAPIDS. Only the
+Tangram tutorial uses squidpy, which the `tutorials` extra installs.
 
 ### Can I use SpatialData objects directly?
 

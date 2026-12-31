@@ -3,6 +3,7 @@
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
 Provides seven spatial transcriptomics models and tools as first-class citizens:
+
 - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
 - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
 - **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
@@ -20,7 +21,7 @@ See [docs/user_guide/models](docs/user_guide/models) for a full description of e
 pip install scviva-tools
 
 # Optional extras
-pip install "scviva-tools[spatial]"    # SpatialData + squidpy integration
+pip install "scviva-tools[spatial]"    # SpatialData integration, DIAGVI dependencies
 pip install "scviva-tools[rapids]"     # GPU-accelerated neighbor graphs (cuML/cuPy/cuGraph)
 pip install "scviva-tools[tutorials]"  # jupyter, matplotlib, seaborn
 pip install "scviva-tools[all]"        # everything above

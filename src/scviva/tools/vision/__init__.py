@@ -9,6 +9,8 @@ from .preprocessing import (
     filter_genes_threshold,
     get_normalized_copy,
     get_normalized_copy_sparse,
+    setup_adata_from_destvi,
+    setup_adata_from_resolvi,
 )
 from .tools import (
     apply_ica,
@@ -29,6 +31,7 @@ from .tools import (
     compute_obs_df_scores,
     compute_signature_scores,
     compute_signatures_anndata,
+    compute_signatures_per_group,
     find_knn,
     generate_projections,
     load_signatures,
@@ -38,6 +41,7 @@ from .tools import (
     pool_metadata,
     pool_metadata_anndata,
     split_signed_signatures,
+    summarize_layers,
 )
 
 __all__ = [
@@ -66,6 +70,7 @@ __all__ = [
     "compute_plasticity_scores",
     "compute_signature_scores",
     "compute_signatures_anndata",
+    "compute_signatures_per_group",
     "filter_genes_fano",
     "filter_genes_novar",
     "filter_genes_threshold",
@@ -80,7 +85,10 @@ __all__ = [
     "pool_metadata",
     "pool_metadata_anndata",
     "rank_genes_groups",
+    "setup_adata_from_destvi",
+    "setup_adata_from_resolvi",
     "split_signed_signatures",
+    "summarize_layers",
 ]
 
 

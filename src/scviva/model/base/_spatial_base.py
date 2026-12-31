@@ -7,6 +7,7 @@ from scvi.model.base import BaseModelClass
 
 if TYPE_CHECKING:
     import numpy as np
+    from anndata import AnnData
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class SpatialBaseModel(BaseModelClass):
         table_key: str = "table",
         region: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> AnnData:
         """Register fields from a SpatialData object.
 
         Extracts the AnnData table at ``sdata[table_key]`` and calls
@@ -81,6 +82,11 @@ class SpatialBaseModel(BaseModelClass):
             If None, the full table is used.
         **kwargs
             Passed to :meth:`setup_anndata`.
+
+        Returns
+        -------
+        The registered AnnData, to construct the model with. This is the table itself, or a
+        copy of its cells in ``region`` if ``region`` is given.
         """
         try:
             import spatialdata  # noqa: F401
@@ -102,6 +108,7 @@ class SpatialBaseModel(BaseModelClass):
             adata = adata[adata.obs[region_key] == region].copy()
 
         cls.setup_anndata(adata, **kwargs)
+        return adata
 
     @classmethod
     def from_spatialdata(
@@ -109,6 +116,7 @@ class SpatialBaseModel(BaseModelClass):
         sdata,
         table_key: str = "table",
         region: str | None = None,
+        setup_kwargs: dict | None = None,
         **model_kwargs,
     ):
         """Convenience constructor from a SpatialData object.
@@ -122,7 +130,9 @@ class SpatialBaseModel(BaseModelClass):
         table_key
             Key in ``sdata`` pointing to the AnnData table.
         region
-            Region name to subset.
+            Region name to subset. The model then holds a copy of these cells.
+        setup_kwargs
+            Keyword arguments passed to :meth:`setup_anndata`, e.g. ``{"layer": "counts"}``.
         **model_kwargs
             Passed to the model constructor.
 
@@ -130,11 +140,9 @@ class SpatialBaseModel(BaseModelClass):
         -------
         Instantiated model.
         """
-        cls.setup_spatialdata(sdata, table_key=table_key, region=region)
-        adata = sdata[table_key]
-        if region is not None:
-            region_key = adata.uns.get("spatialdata_attrs", {}).get("region_key", "region")
-            adata = adata[adata.obs[region_key] == region].copy()
+        adata = cls.setup_spatialdata(
+            sdata, table_key=table_key, region=region, **(setup_kwargs or {})
+        )
         return cls(adata, **model_kwargs)
 
     # ------------------------------------------------------------------ #

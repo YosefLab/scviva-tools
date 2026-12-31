@@ -14,6 +14,7 @@ from .microclusters import (
     pool_metadata,
     pool_metadata_anndata,
 )
+from .per_group import compute_signatures_per_group, summarize_layers
 from .projections import (
     apply_ica,
     apply_isomap,
@@ -53,6 +54,7 @@ __all__ = [
     "compute_obs_df_scores",
     "compute_signature_scores",
     "compute_signatures_anndata",
+    "compute_signatures_per_group",
     "find_knn",
     "generate_projections",
     "load_signatures",
@@ -62,6 +64,7 @@ __all__ = [
     "pool_metadata",
     "pool_metadata_anndata",
     "split_signed_signatures",
+    "summarize_layers",
 ]
 
 # NOTE: `.diffexp` (rank_genes_groups) is intentionally NOT imported here --
