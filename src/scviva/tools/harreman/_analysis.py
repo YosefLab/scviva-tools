@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from scviva.tools._accessor import adata_delegate
+from scviva.tools._analysis_base import AccessorBase, AnalysisBase
 from scviva.tools.harreman._constants import (
     HARREMAN_DENOISED_LAYER,
     HARREMAN_LATENT_OBSM,
@@ -70,7 +71,7 @@ _STEP_PREREQUISITES: dict[str, str | None] = {
 }
 
 
-class HarremanAnalysis:
+class HarremanAnalysis(AnalysisBase):
     """Downstream spatial metabolic cell-cell communication analysis.
 
     Parameters
@@ -160,22 +161,19 @@ class HarremanAnalysis:
     >>> ha.select_significant_interactions()
     """
 
+    _step_prerequisites = _STEP_PREREQUISITES
+    _short_name = "ha"
+
     def __init__(
         self,
         adata: AnnData,
         model: BaseModelClass | None = None,
         layer_key: str | None = None,
     ) -> None:
-        from anndata import AnnData as _AnnData
-
-        if not isinstance(adata, _AnnData):
-            raise TypeError(f"Expected AnnData, got {type(adata).__name__}")
-
-        self._adata = adata
+        super().__init__(adata)
         self._layer_key = layer_key
         # The parametric-test layer of the last CCC run.
         self._ccc_p_test_layer: str | None = None
-        self._completed_steps: set[str] = set()
         self._is_deconvolved = False
         self._ccc_mode: str | None = None
 
@@ -370,15 +368,7 @@ class HarremanAnalysis:
             "HarremanAnalysis: setup complete (species=%s, database=%s).", species, database
         )
 
-    # ── Prerequisite checking ──────────────────────────────────────────────────
-
-    def _require(self, step: str) -> None:
-        prereq = _STEP_PREREQUISITES.get(step)
-        if prereq is not None and prereq not in self._completed_steps:
-            raise RuntimeError(
-                f"{step}() requires {prereq}() to be run first. "
-                f"Call ha.{prereq}() before continuing."
-            )
+    # ── Layer checks ───────────────────────────────────────────────────────────
 
     @staticmethod
     def _warn_denoised_np_layer(test: str, layer: str | None) -> None:
@@ -421,11 +411,6 @@ class HarremanAnalysis:
     # ── Properties ────────────────────────────────────────────────────────────
 
     @property
-    def adata(self) -> AnnData:
-        """The working AnnData object."""
-        return self._adata
-
-    @property
     def results(self) -> HarremanResults:
         """Typed view over the analysis results stored in ``adata.uns``."""
         if STEP_SETUP not in self._completed_steps:
@@ -436,11 +421,6 @@ class HarremanAnalysis:
     def is_deconvolved(self) -> bool:
         """True if model-extracted cell-type proportion layers are present."""
         return self._is_deconvolved
-
-    @property
-    def is_set_up(self) -> bool:
-        """True if setup() has been called."""
-        return STEP_SETUP in self._completed_steps
 
     def __repr__(self) -> str:
         steps = sorted(self._completed_steps)
@@ -859,7 +839,7 @@ class HarremanAnalysis:
 # ── Accessor classes ───────────────────────────────────────────────────────────
 
 
-class HarremanHotspotAccessor:
+class HarremanHotspotAccessor(AccessorBase):
     """Hotspot analysis methods accessible as ``ha.hs.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -867,15 +847,9 @@ class HarremanHotspotAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _HS = "scviva.tools.harreman.hotspot"
     compute_local_autocorrelation = adata_delegate(_HS, "compute_local_autocorrelation")
@@ -900,7 +874,7 @@ class HarremanHotspotAccessor:
     del _HS
 
 
-class HarremanVisionAccessor:
+class HarremanVisionAccessor(AccessorBase):
     """VISION signature analysis methods accessible as ``ha.vs.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -908,15 +882,9 @@ class HarremanVisionAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     def load_signatures(
         self,
@@ -1109,7 +1077,7 @@ class HarremanVisionAccessor:
             va.compute_differential_expression()
 
 
-class HarremanToolsAccessor:
+class HarremanToolsAccessor(AccessorBase):
     """Tool methods accessible as ``ha.tl.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -1117,15 +1085,9 @@ class HarremanToolsAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _TL = "scviva.tools.harreman.tools"
     compute_knn_graph = adata_delegate(_TL, "compute_knn_graph")
@@ -1136,7 +1098,7 @@ class HarremanToolsAccessor:
     del _TL
 
 
-class HarremanPlottingAccessor:
+class HarremanPlottingAccessor(AccessorBase):
     """Plotting methods accessible as ``ha.pl.<method>``.
 
     Created automatically by :class:`~scviva.tools.harreman.HarremanAnalysis`;
@@ -1144,15 +1106,9 @@ class HarremanPlottingAccessor:
 
     Parameters
     ----------
-    ha
+    analysis
         The analysis object whose AnnData is used when ``adata`` is not passed.
     """
-
-    def __init__(self, ha: HarremanAnalysis) -> None:
-        self._ha = ha
-
-    def _resolve(self, adata: AnnData | None) -> AnnData:
-        return adata if adata is not None else self._ha._adata
 
     _PL = "scviva.plotting.harreman"
     local_correlation_plot = adata_delegate(_PL, "local_correlation_plot")
