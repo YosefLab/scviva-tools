@@ -174,6 +174,17 @@ def test_setup_adata_from_destvi_structure(destvi_models, vision_destvi):
     assert np.corrcoef(own, out.obs["proportion"])[0, 1] > 0.99
 
 
+def test_destvi_to_vision(destvi_models, vision_destvi):
+    st, model, _ = destvi_models
+    for kwargs in ({}, {"adata": st}):
+        out = model.to_vision("spatial", cell_type_key="ct", **kwargs)
+        assert out.obs.equals(vision_destvi.obs)
+        np.testing.assert_array_equal(
+            out.layers["scale"].toarray(), vision_destvi.layers["scale"].toarray()
+        )
+        np.testing.assert_array_equal(out.X.toarray(), vision_destvi.X.toarray())
+
+
 def test_setup_adata_from_destvi_deterministic(destvi_models, vision_destvi):
     st, model, _ = destvi_models
     again = _setup(st, model, n_samples=0)

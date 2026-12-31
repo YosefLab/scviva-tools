@@ -80,6 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-parametric test in `uns["ccc_results"]["np"][level]["perm_cs_a"/"perm_cs_b"]`.
 - `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
   observations of the same spot.
+- `DestVI.to_vision`, `DestVI.to_harreman` and `ResolVI.to_vision` build the AnnData for VISION or
+  Harreman from a trained model. They call `setup_adata_from_destvi`,
+  `setup_deconv_adata_from_destvi` and `setup_adata_from_resolvi`.
 
 ### Changed
 
