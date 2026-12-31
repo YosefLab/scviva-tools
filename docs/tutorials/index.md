@@ -13,6 +13,7 @@ tangram_scvi_tools
 DiagVI_spatial_transcriptomics
 DiagVI_spatial_proteomics
 Visium_colon_Harreman_pipeline
+Visium_colon_DestVI_VISION
 Vision_tutorial
 NOLAN_tutorial
 NOLAN_downstream_tutorial
