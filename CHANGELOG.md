@@ -123,6 +123,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI and the Read the Docs build install `torch<2.16` (`.github/constraints-ci.txt`, through
   `UV_CONSTRAINT`/`PIP_CONSTRAINT`), so they test a torch that pyro supports. The package itself
   does not pin torch. To be dropped, with the shim below, once a pyro release supports torch 2.16.
+- GIMVI and DIAGVI share one implementation of saving and loading,
+  {class}`scviva.model.base.MultiAnnDataMixin`. Models saved before still load. `DIAGVI.save` now
+  accepts keyword arguments for {meth}`anndata.AnnData.write`, e.g. `compression="gzip"`.
 
 ### Fixed
 
@@ -184,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permutation null, computed from the within-type moments; the null means are stored in
   `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
   Recompute parametric cell-type-aware results.
+- `DIAGVI.save(save_anndata=False)` no longer writes the training data into `model.pt`. Files
+  saved by earlier versions contain it; load and save them again before sharing them.
 
 ## [0.1.9] - 2026-12-08
 

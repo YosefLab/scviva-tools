@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import warnings
 from typing import TYPE_CHECKING, Literal
 
@@ -13,7 +12,6 @@ import torch
 from mudata import MuData
 from scvi import REGISTRY_KEYS, settings
 from scvi.data import AnnDataManager
-from scvi.data._constants import _MODEL_NAME_KEY, _SETUP_ARGS_KEY
 from scvi.data.fields import CategoricalObsField, LabelsWithUnlabeledObsField, LayerField
 from scvi.dataloaders import DataSplitter
 from scvi.model._utils import get_max_epochs_heuristic, parse_device_args, use_distributed_sampler
@@ -23,6 +21,7 @@ from scvi.train import Trainer
 from scvi.utils import dependencies, setup_anndata_dsp
 from scvi.utils._docstrings import devices_dsp
 
+from scviva.model.base._multi_anndata_mixin import MultiAnnDataMixin
 from scviva.model.base._spatial_base import SpatialBaseModel
 from scviva.model.utils._dataloaders import CyclicMultiDataLoader as TrainDL
 
@@ -31,7 +30,6 @@ from ._task import DiagTrainingPlan
 from ._utils import (
     _check_guidance_graph_consistency,
     _construct_guidance_graph,
-    _load_saved_diagvi_files,
 )
 
 if TYPE_CHECKING:
@@ -46,7 +44,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class DIAGVI(SpatialBaseModel, VAEMixin):
+class DIAGVI(MultiAnnDataMixin, SpatialBaseModel, VAEMixin):
     """Diagonal Multi-Modal Integration Variational Inference (DIAGVI) model.
 
     Integrates multi-modal single-cell data using a guidance graph and supports
@@ -188,6 +186,8 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         )
 
         self.init_params_ = self._get_init_params(locals())
+        # The init params are saved with the model, which must not include the data
+        self.init_params_["non_kwargs"].pop("adatas", None)
         logger.info(self._model_summary_string)
 
     @devices_dsp.dedent
@@ -1019,76 +1019,6 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         reconstructed_value = torch.cat(reconstructed_values).numpy()
         return reconstructed_value
 
-    def save(
-        self,
-        dir_path: str,
-        prefix: str | None = None,
-        overwrite: bool = False,
-        save_anndata: bool = False,
-        save_kwargs: dict | None = None,
-    ):
-        """Save the DIAGVI model and optionally the AnnData objects.
-
-        Parameters
-        ----------
-        dir_path
-            Directory path to save the model and AnnData objects.
-        prefix
-            Prefix for the saved model file name.
-        overwrite
-            Whether to overwrite the directory if it already exists.
-        save_anndata
-            Whether to save the AnnData objects used to train the model.
-        save_kwargs
-            Additional keyword arguments for torch.save.
-
-        Raises
-        ------
-        ValueError
-            If dir_path exists and overwrite is False.
-        """
-        if not os.path.exists(dir_path) or overwrite:
-            os.makedirs(dir_path, exist_ok=overwrite)
-        else:
-            raise ValueError(
-                f"{dir_path} already exists. Please provide an unexisting directory for saving."
-            )
-
-        file_name_prefix = prefix or ""
-        save_kwargs = save_kwargs or {}
-
-        adatas = self.adatas
-        if save_anndata:
-            for key in self.input_names:
-                ad = adatas[key]
-                save_path = os.path.join(dir_path, f"{file_name_prefix}adata_{key}.h5ad")
-                ad.write(save_path)
-
-        model_state_dict = self.module.state_dict()
-
-        var_names = {}
-        for key in self.input_names:
-            var_names[key] = adatas[key].var_names
-
-        # Get all the user attributes
-        user_attributes = self._get_user_attributes()
-
-        # Only save the public attributes with _ at the very end
-        user_attributes = {a[0]: a[1] for a in user_attributes if a[0][-1] == "_"}
-
-        model_save_path = os.path.join(dir_path, f"{file_name_prefix}model.pt")
-
-        torch.save(
-            {
-                "model_state_dict": model_state_dict,
-                "names": self.input_names,
-                **{f"var_names_{mod}": var_names[mod] for mod in self.input_names},
-                "attr_dict": user_attributes,
-            },
-            model_save_path,
-            **save_kwargs,
-        )
-
     @classmethod
     @devices_dsp.dedent
     def load(
@@ -1125,96 +1055,34 @@ class DIAGVI(SpatialBaseModel, VAEMixin):
         ValueError
             If the saved model is from a different class or missing setup inputs.
         """
-        _, _, device = parse_device_args(
-            accelerator=accelerator,
-            devices=device,
-            return_device="torch",
-        )
-
-        (
-            attr_dict,
-            var_names_dict,
-            model_state_dict,
-            loaded_adatas,
-        ) = _load_saved_diagvi_files(
+        return cls._load_multi_anndata(
             dir_path,
+            adatas,
+            accelerator=accelerator,
+            device=device,
             prefix=prefix,
-            map_location=device,
             backup_url=backup_url,
         )
 
-        if adatas is not None:
-            for name, adata in adatas.items():
-                loaded_adatas[name] = adata
-                var_names_dict.setdefault(name, adata.var_names)
+    def _get_named_adatas(self) -> dict[str, AnnData]:
+        return {name: self.adatas[name] for name in self.input_names}
 
-        missing = [name for name, adata in loaded_adatas.items() if adata is None]
-        if missing:
-            raise ValueError(
-                f"AnnData objects for modalities {missing} were not saved with the model. "
-                f"Pass them via the `adatas` parameter: "
-                f"DIAGVI.load(dir_path, adatas={{...}})."
-            )
-
-        adatas = loaded_adatas
-
-        for mod in adatas.keys():
-            saved_var_names = var_names_dict[mod]
-            user_var_names = adatas[mod].var_names.astype(str)
-
-            if not np.array_equal(saved_var_names, user_var_names):
-                warnings.warn(
-                    "var_names for adata passed in does not match var_names of adata "
-                    "used to train the model. For valid results, the vars need to be the "
-                    "same and in the same order as the adata used to train the model.",
-                    UserWarning,
-                    stacklevel=settings.warnings_stacklevel,
-                )
-
-        registries = attr_dict.pop("registries_")
-        for adata, registry in zip(adatas, registries, strict=True):
-            if _MODEL_NAME_KEY in registry and registry[_MODEL_NAME_KEY] != cls.__name__:
-                raise ValueError("It appears you are loading a model from a different class.")
-
-            if _SETUP_ARGS_KEY not in registry:
-                raise ValueError(
-                    "Saved model does not contain original setup inputs. "
-                    "Cannot load the original setup."
-                )
-
-            cls.setup_anndata(adatas[adata], source_registry=registry, **registry[_SETUP_ARGS_KEY])
-
-        # Get the parameters for the class init signature
-        init_params = attr_dict.pop("init_params_")
-
-        # New saving and loading, enable backwards compatibility
-        if "non_kwargs" in init_params.keys():
-            # Grab all the parameters except for kwargs (is a dict)
-            non_kwargs = init_params["non_kwargs"]
-            kwargs = init_params["kwargs"]
-            kwargs = {k: v for (i, j) in kwargs.items() for (k, v) in j.items()}
-        else:
-            # Grab all the parameters except for kwargs (is a dict)
-            non_kwargs = {k: v for k, v in init_params.items() if not isinstance(v, dict)}
-            kwargs = {k: v for k, v in init_params.items() if isinstance(v, dict)}
-            kwargs = {k: v for (i, j) in kwargs.items() for (k, v) in j.items()}
-
-        non_kwargs.pop("adatas", None)
-        kwargs.pop("adatas", None)
+    @classmethod
+    def _init_from_saved(cls, adatas, init_params):
+        # Older saves include the AnnData objects the model was trained on
+        init_params.pop("adatas", None)
         # Models saved before ``classification_loss`` existed were trained with cross-entropy;
         # keep that rather than the newer "logitnorm" default.
-        if "classification_loss" not in non_kwargs and "classification_loss" not in kwargs:
-            non_kwargs["classification_loss"] = "ce"
+        init_params.setdefault("classification_loss", "ce")
+        return cls(adatas, **init_params)
 
-        model = cls(adatas, **non_kwargs, **kwargs)
-
-        for attr, val in attr_dict.items():
-            setattr(model, attr, val)
-
-        model.module.load_state_dict(model_state_dict)
-        model.module.eval()
-        model.to_device(device)
-        return model
+    @classmethod
+    def _handle_missing_adatas(cls, names):
+        raise ValueError(
+            f"AnnData objects for modalities {names} were not saved with the model. "
+            f"Pass them via the `adatas` parameter: "
+            f"DIAGVI.load(dir_path, adatas={{...}})."
+        )
 
     @torch.inference_mode()
     def predict_celltype(
