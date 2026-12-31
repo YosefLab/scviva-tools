@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length scales of the original code, its test for segmentation artifacts, and the plots
   `scviva.pl.amici.plot_sender_genes` and `plot_length_scales`. AMICI is patent pending, see its
   user guide.
+- {func}`scviva.utils.spatial_knn` gains `labels`, to find the nearest cells with a different label,
+  as AMICI does.
 - **VISION per cell type, from DestVI.** `scviva.tools.vision.setup_adata_from_destvi` builds
   one observation per (spot, cell type) above a proportion threshold, with the cell type's
   decoded expression (`layers["scale"]`), the spot counts attributed to it (`layers["attributed"]`

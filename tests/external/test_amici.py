@@ -75,7 +75,7 @@ def test_setup_errors():
     adata = _make_adata()
     with pytest.raises(KeyError, match="missing"):
         _setup(adata, spatial_key="missing")
-    with pytest.raises(ValueError, match="n_neighbors"):
+    with pytest.raises(ValueError, match="cells with a label other than"):
         AMICI.setup_anndata(adata, labels_key="cell_type", n_neighbors=N_CELLS)
 
 

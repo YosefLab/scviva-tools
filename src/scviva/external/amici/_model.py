@@ -13,10 +13,10 @@ from scvi.data import AnnDataManager
 from scvi.data.fields import CategoricalObsField, LayerField, ObsmField
 from scvi.model.base import UnsupervisedTrainingMixin, VAEMixin
 from scvi.utils import setup_anndata_dsp
-from sklearn.neighbors import NearestNeighbors
 from statsmodels.stats.multitest import multipletests
 
 from scviva.model.base._spatial_base import SpatialBaseModel
+from scviva.utils import spatial_knn
 
 from ._constants import AMICI_REGISTRY_KEYS
 from ._dataloader import NeighborAnnDataLoader, NeighborDataSplitter
@@ -90,33 +90,6 @@ class AMICI(UnsupervisedTrainingMixin, SpatialBaseModel, VAEMixin):
         """Number of neighbors of each cell."""
         return self.adata_manager.get_from_registry(AMICI_REGISTRY_KEYS.NN_IDX_KEY).shape[1]
 
-    @staticmethod
-    def _compute_neighbors(
-        coords: np.ndarray,
-        labels: np.ndarray,
-        n_neighbors: int,
-        radius: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Nearest neighbors of each cell among the cells with a different label."""
-        nn_idx = np.zeros((len(coords), n_neighbors), dtype=np.int64)
-        nn_dist = np.zeros((len(coords), n_neighbors), dtype=np.float32)
-        for label in np.unique(labels):
-            is_label = labels == label
-            candidates = np.flatnonzero(~is_label)
-            if len(candidates) < n_neighbors:
-                raise ValueError(
-                    f"`n_neighbors={n_neighbors}` is larger than the number of cells "
-                    f"({len(candidates)}) with a label other than {label!r}."
-                )
-            nn = NearestNeighbors(n_neighbors=n_neighbors).fit(coords[candidates])
-            dist, idx = nn.kneighbors(coords[is_label])
-            idx = candidates[idx]
-            if radius is not None:
-                dist = np.clip(dist - radius[is_label][:, None] - radius[idx], 0, None)
-            nn_idx[is_label] = idx
-            nn_dist[is_label] = dist
-        return nn_idx, nn_dist
-
     @classmethod
     @setup_anndata_dsp.dedent
     def setup_anndata(
@@ -153,14 +126,14 @@ class AMICI(UnsupervisedTrainingMixin, SpatialBaseModel, VAEMixin):
         if spatial_key not in adata.obsm:
             raise KeyError(f"{spatial_key!r} not found in `adata.obsm`.")
         setup_method_args = cls._get_setup_method_args(**locals())
-        nn_idx, nn_dist = cls._compute_neighbors(
-            np.asarray(adata.obsm[spatial_key]),
-            adata.obs[labels_key].to_numpy(),
-            n_neighbors,
-            None if cell_radius_key is None else adata.obs[cell_radius_key].to_numpy(),
+        nn_idx, nn_dist = spatial_knn(
+            adata.obsm[spatial_key], n_neighbors, labels=adata.obs[labels_key]
         )
+        if cell_radius_key is not None:
+            radius = adata.obs[cell_radius_key].to_numpy()
+            nn_dist = np.clip(nn_dist - radius[:, None] - radius[nn_idx], 0, None)
         adata.obsm[AMICI_REGISTRY_KEYS.NN_IDX_KEY] = nn_idx
-        adata.obsm[AMICI_REGISTRY_KEYS.NN_DIST_KEY] = nn_dist
+        adata.obsm[AMICI_REGISTRY_KEYS.NN_DIST_KEY] = nn_dist.astype(np.float32)
         anndata_fields = [
             LayerField(REGISTRY_KEYS.X_KEY, layer, is_count_data=False),
             CategoricalObsField(REGISTRY_KEYS.LABELS_KEY, labels_key),

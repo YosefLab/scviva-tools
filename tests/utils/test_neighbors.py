@@ -55,6 +55,28 @@ def test_spatial_knn_is_exact(coords, fake_cuml, backend, squared, with_samples)
         assert (samples[idx] == samples[:, None]).all()
 
 
+@pytest.mark.parametrize("backend", ["sklearn", "rapids"])
+@pytest.mark.parametrize("with_samples", [False, True])
+def test_spatial_knn_other_labels(coords, fake_cuml, backend, with_samples):
+    k = 8
+    labels = np.random.default_rng(1).choice(["x", "y", "z"], 200)
+    samples = np.tile(["a", "b"], 100) if with_samples else np.repeat("a", 200)
+    idx, dist = spatial_knn(
+        coords, k, samples if with_samples else None, labels=labels, backend=backend
+    )
+
+    assert (labels[idx] != labels[:, None]).all()
+    assert (samples[idx] == samples[:, None]).all()
+    assert all(len(set(row)) == k for row in idx)
+    all_dist = np.linalg.norm(coords[:, None] - coords[None], axis=-1)
+    np.testing.assert_allclose(
+        dist, np.take_along_axis(all_dist, idx, axis=1), rtol=1e-4, atol=1e-4
+    )
+    allowed = (labels[:, None] != labels) & (samples[:, None] == samples)
+    expected = np.sort(np.where(allowed, all_dist, np.inf), axis=1)[:, :k]
+    np.testing.assert_allclose(dist, expected, rtol=1e-4, atol=1e-4)
+
+
 def test_spatial_knn_invalid_input(coords):
     with pytest.raises(ValueError, match="backend"):
         spatial_knn(coords, 5, backend="unknown")
@@ -64,3 +86,7 @@ def test_spatial_knn_invalid_input(coords):
         spatial_knn(coords, 5, pd.Categorical([None] + ["a"] * 199))
     with pytest.raises(ValueError, match="3 samples for 200 cells"):
         spatial_knn(coords, 5, ["a"] * 3)
+    with pytest.raises(ValueError, match="among the 4 cells with a label other than 'x'"):
+        spatial_knn(coords, 5, labels=["x"] * 196 + ["y"] * 4)
+    with pytest.raises(ValueError, match="1 cells have no label"):
+        spatial_knn(coords, 5, labels=[None] + ["x"] * 199)
