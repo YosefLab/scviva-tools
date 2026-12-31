@@ -24,9 +24,9 @@ def csde_synthetic_adata():
     obs_gt = pd.DataFrame(
         {
             "cell_type": np.random.choice(["TypeA", "TypeB", "TypeC"], size=n_gt),
-            "is_correct": np.random.choice([True, False], size=n_gt),
         }
     )
+    is_correct = np.random.choice([True, False], size=n_gt)
     adata_gt = anndata.AnnData(X=X_gt, obs=obs_gt)
     adata_gt.var_names = [f"Gene_{i}" for i in range(n_genes)]
 
@@ -35,6 +35,8 @@ def csde_synthetic_adata():
     adata_pred.obs.iloc[1, 0] = "TypeB"
     adata_gt.obs.iloc[0, 0] = "TypeA"
     adata_gt.obs.iloc[1, 0] = "TypeB"
+    is_correct[:2] = True
+    adata_gt.obs["validated"] = np.where(is_correct, adata_gt.obs["cell_type"], "rejected")
     return adata_pred, adata_gt
 
 
@@ -46,7 +48,7 @@ def test_run_csde(csde_synthetic_adata):
         pred_cell_pop_key="cell_type",
         cell_pop_a="TypeA",
         cell_pop_b="TypeB",
-        gt_key="is_correct",
+        gt_cell_pop_key="validated",
         optimizer="gd",
         optimizer_kwargs={"n_iter": 10},
     )
@@ -68,7 +70,7 @@ def test_run_csde_with_importance_weights(csde_synthetic_adata, noise_model):
         pred_cell_pop_key="cell_type",
         cell_pop_a="TypeA",
         cell_pop_b="TypeB",
-        gt_key="is_correct",
+        gt_cell_pop_key="validated",
         optimizer="gd",
         optimizer_kwargs={"n_iter": 10},
         importance_weights=importance_weights,
@@ -107,7 +109,7 @@ def test_run_csde_unknown_noise_model_raises(csde_synthetic_adata):
             pred_cell_pop_key="cell_type",
             cell_pop_a="TypeA",
             cell_pop_b="TypeB",
-            gt_key="is_correct",
+            gt_cell_pop_key="validated",
             noise_model="bogus",
         )
 
@@ -121,7 +123,7 @@ def test_run_csde_unknown_cell_pop_a_raises(csde_synthetic_adata):
             pred_cell_pop_key="cell_type",
             cell_pop_a="NonexistentType",
             cell_pop_b="TypeB",
-            gt_key="is_correct",
+            gt_cell_pop_key="validated",
         )
 
 
@@ -134,7 +136,7 @@ def test_run_csde_unknown_cell_pop_b_raises(csde_synthetic_adata):
             pred_cell_pop_key="cell_type",
             cell_pop_a="TypeA",
             cell_pop_b="NonexistentType",
-            gt_key="is_correct",
+            gt_cell_pop_key="validated",
         )
 
 
@@ -148,7 +150,7 @@ def test_run_csde_reorders_mismatched_gene_order(csde_synthetic_adata):
         "pred_cell_pop_key": "cell_type",
         "cell_pop_a": "TypeA",
         "cell_pop_b": "TypeB",
-        "gt_key": "is_correct",
+        "gt_cell_pop_key": "validated",
         "optimizer": "gd",
         "optimizer_kwargs": {"n_iter": 10},
     }
@@ -171,5 +173,36 @@ def test_run_csde_mismatched_gene_sets_raises(csde_synthetic_adata):
             pred_cell_pop_key="cell_type",
             cell_pop_a="TypeA",
             cell_pop_b="TypeB",
-            gt_key="is_correct",
+            gt_cell_pop_key="validated",
         )
+
+
+def test_run_csde_uses_corrected_labels():
+    """Cells that validation moves into a population count, which accept/reject cannot express."""
+    rng = np.random.default_rng(0)
+    n_genes = 4
+    lfc = np.array([1.0, -1.0, 0.0, 0.0])
+    truth = rng.choice(["A", "B", "other"], size=6000)
+    x = rng.poisson(3.0 * np.exp(np.outer(truth == "B", lfc))).astype(float)
+    # Half of B is labeled "other"; the error depends on the counts, so ignoring it biases B
+    missed = (truth == "B") & (x[:, 0] > np.median(x[truth == "B", 0]))
+    obs = pd.DataFrame({"pred": np.where(missed, "other", truth), "manual": truth}).astype(str)
+    adata = anndata.AnnData(x, obs=obs)
+    adata.var_names = [f"g{i}" for i in range(n_genes)]
+    adata_gt, adata_pred = adata[:1500].copy(), adata[1500:].copy()
+    adata_gt.obs["accept_reject"] = np.where(missed[:1500], "rejected", adata_gt.obs["pred"])
+
+    def error(key):
+        res = run_csde(adata_pred, adata_gt, "pred", key, "A", "B")
+        return np.abs(res["log_fold_change"].to_numpy() - lfc).max()
+
+    assert error("manual") < 0.1
+    assert error("accept_reject") > 0.2
+
+
+def test_run_csde_warns_about_rarely_detected_genes(csde_synthetic_adata):
+    adata_pred, adata_gt = csde_synthetic_adata
+    adata_gt.X[:, 0] = 0
+    adata_gt.X[0, 0] = 1
+    with pytest.warns(UserWarning, match="1 of 10 genes are detected in fewer than 10"):
+        run_csde(adata_pred, adata_gt, "cell_type", "validated", "TypeA", "TypeB")

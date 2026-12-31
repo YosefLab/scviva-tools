@@ -12,8 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CSDE** (Boyeau et al. 2026): corrected spatial differential expression via
   prediction-powered inference, ported from JAX to PyTorch. Adds `scviva.tl.CSDEAnalysis`,
   the functional `scviva.tools.csde.tl.run_csde` API, Poisson and negative-binomial
-  per-class-intercept PPI models, Adam/SGD/L-BFGS optimizers, SpatialData/annotation-directory
-  helpers (`load_annotations`, `prepare_csde_inputs`), a user guide page and a tutorial.
+  per-class-intercept PPI models, L-BFGS (default) and gradient-descent optimizers, SpatialData/annotation-directory
+  helpers (`load_annotations`, `prepare_csde_inputs`) that read accept/correct/reject
+  annotations, a user guide page and a tutorial. Genes detected in fewer than 10 validated cells
+  of the compared populations give a warning.
   `adata_pred` is reindexed to `adata_gt.var_names` before fitting (a `ValueError` is raised if
   the gene sets differ).
 

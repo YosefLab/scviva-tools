@@ -1,3 +1,5 @@
+import warnings
+
 import anndata
 import numpy as np
 import pandas as pd
@@ -16,6 +18,23 @@ def _map_cell_types(obs: pd.DataFrame, cell_type_col: str, cell_pop_a, cell_pop_
     labels[obs[cell_type_col] == cell_pop_a] = 0
     labels[obs[cell_type_col] == cell_pop_b] = 1
     return labels
+
+
+_MIN_CELLS_EXPRESSED = 10
+
+
+def _warn_rarely_detected_genes(X_gt: np.ndarray, y_gt: np.ndarray) -> None:
+    """Warn about genes whose P values are unreliable: detected in too few validated cells."""
+    n_rare = int(((X_gt[y_gt != 2] >= 1).sum(0) < _MIN_CELLS_EXPRESSED).sum())
+    if n_rare:
+        warnings.warn(
+            f"{n_rare} of {X_gt.shape[1]} genes are detected in fewer than "
+            f"{_MIN_CELLS_EXPRESSED} validated cells of the compared populations. Their P values "
+            "are unreliable and can give false discoveries; remove these genes or validate more "
+            "cells.",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def _get_X(adata: anndata.AnnData, layer_name: str | None) -> np.ndarray:
@@ -50,9 +69,9 @@ def _build_and_fit(
     adata_pred: anndata.AnnData,
     adata_gt: anndata.AnnData,
     pred_cell_pop_key: str,
+    gt_cell_pop_key: str,
     cell_pop_a,
     cell_pop_b,
-    gt_key: str,
     layer_name: str | None = None,
     importance_weights: np.ndarray | None = None,
     noise_model: str = "poisson",
@@ -66,16 +85,12 @@ def _build_and_fit(
     y_pred_unl = _map_cell_types(adata_pred.obs, pred_cell_pop_key, cell_pop_a, cell_pop_b)
     y_pred_gt_set = _map_cell_types(adata_gt.obs, pred_cell_pop_key, cell_pop_a, cell_pop_b)
 
-    y_gt = np.full(len(adata_gt), 2, dtype=int)
-    is_correct = adata_gt.obs[gt_key].values.astype(bool)
-    is_pred_a = (adata_gt.obs[pred_cell_pop_key] == cell_pop_a).values
-    is_pred_b = (adata_gt.obs[pred_cell_pop_key] == cell_pop_b).values
-    y_gt[is_pred_a & is_correct] = 0
-    y_gt[is_pred_b & is_correct] = 1
+    y_gt = _map_cell_types(adata_gt.obs, gt_cell_pop_key, cell_pop_a, cell_pop_b)
 
     adata_pred = _align_genes(adata_gt, adata_pred)
     X_gt = _get_X(adata_gt, layer_name)
     X_unl = _get_X(adata_pred, layer_name)
+    _warn_rarely_detected_genes(X_gt, y_gt)
     inputs_gt = (X_gt, y_gt)
     inputs_hat = (X_gt, y_pred_gt_set)
     inputs_unl = (X_unl, y_pred_unl)
@@ -107,9 +122,9 @@ def run_csde(
     adata_pred: anndata.AnnData,
     adata_gt: anndata.AnnData,
     pred_cell_pop_key: str,
+    gt_cell_pop_key: str,
     cell_pop_a,
     cell_pop_b,
-    gt_key: str,
     layer_name: str | None = None,
     importance_weights: np.ndarray | None = None,
     noise_model: str = "poisson",
@@ -123,22 +138,28 @@ def run_csde(
     Parameters
     ----------
     adata_pred
-        Cells with prediction-based (automated) population assignments only.
+        Cells with prediction-based (automated) population assignments only. Must not contain the
+        cells of `adata_gt`.
     adata_gt
         Cells with a manually-validated ground-truth subset.
     pred_cell_pop_key
         `obs` column with the prediction-based population labels (present in both AnnDatas).
+    gt_cell_pop_key
+        `obs` column in `adata_gt` with the manually validated population labels. Use any other
+        value than `cell_pop_a` and `cell_pop_b` for cells that belong to neither.
     cell_pop_a, cell_pop_b
-        Reference / target population labels (values of `pred_cell_pop_key`).
-    gt_key
-        Boolean `obs` column in `adata_gt` indicating whether the automated prediction was correct.
+        Reference / target population labels (values of both columns).
     layer_name
         `.layers` key holding raw counts; `.X` is used if `None`.
     importance_weights
-        Optional 1-D array of sampling weights for `adata_gt`'s observations, normalized to
-        sum to `n_obs` internally.
+        Optional 1-D array of weights for `adata_gt`'s observations, normalized to sum to `n_obs`
+        internally. If cells were sampled for validation with unequal probabilities, pass the
+        inverse of those probabilities.
     noise_model
         `"poisson"` or `"nb"`.
+    **model_kwargs
+        Passed to the model, e.g. `optimizer` (`"lbfgs"`, the default, or `"gd"`), which
+        `optimizer_kwargs` configures.
 
     Returns
     -------
@@ -148,9 +169,9 @@ def run_csde(
         adata_pred,
         adata_gt,
         pred_cell_pop_key,
+        gt_cell_pop_key,
         cell_pop_a,
         cell_pop_b,
-        gt_key,
         layer_name=layer_name,
         importance_weights=importance_weights,
         noise_model=noise_model,

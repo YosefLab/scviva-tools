@@ -32,7 +32,7 @@ class InterceptPPIModel(PPIAbstractClass):
 
     def __init__(
         self,
-        optimizer: str = "gd",
+        optimizer: str = "lbfgs",
         optimizer_kwargs: dict[str, Any] | None = None,
         importance_weights: np.ndarray | None = None,
         device: str = "cpu",

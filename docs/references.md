@@ -61,7 +61,7 @@ across a cell-cell neighbor graph, enabling interpretation of single-cell simila
 ### CSDE
 
 > **Boyeau et al. (2026)**
-> *Corrected spatial differential expression via prediction-powered inference*
+> *Mitigating Bias in Spatial Transcriptomic Pipelines via Human Feedback*
 > bioRxiv. doi: [10.64898/2026.01.15.699786](https://doi.org/10.64898/2026.01.15.699786)
 > {cite:p}`Boyeau26`
 

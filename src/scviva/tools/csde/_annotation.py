@@ -6,28 +6,74 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+ACCEPT = "accept"
+CORRECT = "correct"
+REJECT = "reject"
+ANNOTATION_ACTIONS = (ACCEPT, CORRECT, REJECT)
 
-def load_annotations(annotation_dir: str | Path) -> pd.DataFrame:
-    """Merge `metadata.csv` and `annotations.json` into one DataFrame of annotated cells.
 
-    Input is upstream CSDE's `export.py`/`annotate.py` output; adds a boolean `is_correct`
-    column.
+def read_annotations(annotation_dir: str | Path) -> dict[str, dict]:
+    """Read and validate `annotations.json` of an upstream CSDE annotation directory.
+
+    Each cell has an action and, for `"correct"` only, the cell type chosen by the annotator:
+    `{cell_id: {"action": "accept" | "correct" | "reject", "label": str | None}}`. Files of
+    earlier upstream versions, `{cell_id: bool}`, are read as accept (true) or reject (false).
     """
-    annotation_dir = Path(annotation_dir)
-    metadata = pd.read_csv(annotation_dir / "metadata.csv")
-    metadata["cell_id"] = metadata["cell_id"].astype(str)
-
-    ann_path = annotation_dir / "annotations.json"
+    ann_path = Path(annotation_dir) / "annotations.json"
     if not ann_path.exists():
         raise FileNotFoundError(
             f"No annotations found at {ann_path}. Run upstream CSDE's scripts/annotate.py first "
             "(see https://github.com/YosefLab/CSDE)."
         )
     with open(ann_path) as f:
-        annotations = json.load(f)
+        raw = json.load(f)
 
-    metadata["is_correct"] = metadata["cell_id"].map(annotations)
-    return metadata[metadata["is_correct"].notna()].copy()
+    records = {}
+    for cell_id, record in raw.items():
+        if isinstance(record, bool):
+            record = {"action": ACCEPT if record else REJECT}
+        if not isinstance(record, dict) or record.get("action") not in ANNOTATION_ACTIONS:
+            raise ValueError(
+                f"Malformed annotation for cell '{cell_id}': {record!r}. Expected an 'action' "
+                f"that is one of {ANNOTATION_ACTIONS}."
+            )
+        action, label = record["action"], record.get("label")
+        if (action == CORRECT) != (label is not None):
+            raise ValueError(
+                f"Annotation for cell '{cell_id}' has action '{action}' and label {label!r}. "
+                f"'{CORRECT}' needs a label; the other actions must not have one."
+            )
+        records[str(cell_id)] = {"action": action, "label": label}
+    return records
+
+
+def _manual_cell_types(cell_ids, predicted, annotations: dict[str, dict]) -> list:
+    """Cell type after validation: the automated one, the annotator's, or `None` if rejected."""
+    return [
+        {ACCEPT: automated, CORRECT: annotations[cell_id]["label"], REJECT: None}[
+            annotations[cell_id]["action"]
+        ]
+        for cell_id, automated in zip(cell_ids, predicted, strict=True)
+    ]
+
+
+def load_annotations(annotation_dir: str | Path) -> pd.DataFrame:
+    """Merge `metadata.csv` and `annotations.json` into one DataFrame of annotated cells.
+
+    Input is upstream CSDE's `export.py`/`annotate.py` output; adds the columns `action`
+    (`"accept"`, `"correct"` or `"reject"`) and `manual_cell_type` (`None` for rejected cells).
+    """
+    annotations = read_annotations(annotation_dir)
+    metadata = pd.read_csv(Path(annotation_dir) / "metadata.csv")
+    metadata["cell_id"] = metadata["cell_id"].astype(str)
+    metadata = metadata[metadata["cell_id"].isin(list(annotations))].copy()
+    metadata["action"] = [annotations[cell_id]["action"] for cell_id in metadata["cell_id"]]
+    metadata["manual_cell_type"] = pd.Series(
+        _manual_cell_types(metadata["cell_id"], metadata["cell_type"], annotations),
+        index=metadata.index,
+        dtype=object,
+    )
+    return metadata
 
 
 def prepare_csde_inputs(
@@ -46,8 +92,12 @@ def prepare_csde_inputs(
 
     Label encoding in `.obs["prediction"]` / `.obs["annotation"]`: 1=target, 0=reference,
     2=other. Reads `config.json` (`cell_type_key`, `cell_type_of_interest`), `metadata.csv`
-    (`sampling_weight` per annotated cell), and `annotations.json` (`is_correct` per cell) from
-    `annotation_dir`.
+    (`sampling_weight` per annotated cell), and `annotations.json` (accept / correct / reject per
+    cell, see `read_annotations`) from `annotation_dir`.
+
+    `prediction` uses the automated cell type and `annotation` the manual one, so correcting a
+    cell into the cell type of interest moves it into one of the compared groups. A rejected cell
+    is in neither. The spatial group is always the automated one.
 
     Parameters
     ----------
@@ -60,10 +110,13 @@ def prepare_csde_inputs(
 
     Returns
     -------
-    dict with keys `adata_gt` (annotated cells; obs: `prediction`, `annotation`, `is_correct`,
-    `sampling_weight`) and `adata_other` (all unannotated cells; obs: `prediction`). Both share
-    the same gene set, filtered to genes expressed in at least `n_cells_expressed_threshold`
-    predicted-target/reference annotated cells.
+    dict with keys `adata_gt` (annotated cells; obs: `prediction`, `annotation`, `manual_action`,
+    `manual_cell_type`, `sampling_weight`) and `adata_other` (all unannotated cells; obs:
+    `prediction`). Both share the same gene set, filtered to genes expressed in at least
+    `n_cells_expressed_threshold` annotated cells that are target or reference after validation.
+
+    `sampling_weight` is proportional to the probability of sampling a cell for annotation. Pass
+    its inverse as `importance_weights`, as `CSDEAnalysis.from_spatialdata` does.
     """
     annotation_dir = Path(annotation_dir)
 
@@ -72,13 +125,7 @@ def prepare_csde_inputs(
     cell_type_key = config["cell_type_key"]
     cell_type_of_interest = config["cell_type_of_interest"]
 
-    ann_path = annotation_dir / "annotations.json"
-    if not ann_path.exists():
-        raise FileNotFoundError(
-            f"No annotations found at {ann_path}. Run upstream CSDE's scripts/annotate.py first."
-        )
-    with open(ann_path) as f:
-        annotations = json.load(f)
+    annotations = read_annotations(annotation_dir)
 
     metadata = pd.read_csv(annotation_dir / "metadata.csv")
     metadata["cell_id"] = metadata["cell_id"].astype(str)
@@ -117,14 +164,27 @@ def prepare_csde_inputs(
     annotated_mask = adata.obs_names.isin(annotated_ids)
     adata_gt = adata[annotated_mask].copy()
 
-    is_correct_arr = np.array([annotations[cid] for cid in adata_gt.obs_names], dtype=bool)
-    adata_gt.obs["is_correct"] = is_correct_arr
+    manual_cell_type = _manual_cell_types(
+        adata_gt.obs_names, adata_gt.obs[cell_type_key], annotations
+    )
+    # A label that is not in the data would otherwise silently count as "other".
+    unknown = {label for label in manual_cell_type if label is not None} - set(
+        adata.obs[cell_type_key].unique()
+    )
+    if unknown:
+        raise ValueError(
+            f"Corrected labels {sorted(unknown)} are not cell types of '{cell_type_key}'."
+        )
+    adata_gt.obs["manual_action"] = [annotations[cid]["action"] for cid in adata_gt.obs_names]
+    adata_gt.obs["manual_cell_type"] = pd.Series(
+        manual_cell_type, index=adata_gt.obs_names, dtype=object
+    )
 
-    is_coi_gt = (adata_gt.obs[cell_type_key] == cell_type_of_interest).values
+    is_coi_gt = np.array([label == cell_type_of_interest for label in manual_cell_type])
     spatial_group_gt = adata_gt.obs[spatial_group_key].values
     annotation = np.full(len(adata_gt), 2, dtype=int)
-    annotation[is_coi_gt & is_correct_arr & (spatial_group_gt == spatial_group_target)] = 1
-    annotation[is_coi_gt & is_correct_arr & (spatial_group_gt == spatial_group_reference)] = 0
+    annotation[is_coi_gt & (spatial_group_gt == spatial_group_target)] = 1
+    annotation[is_coi_gt & (spatial_group_gt == spatial_group_reference)] = 0
     adata_gt.obs["annotation"] = annotation
 
     adata_gt.obs["sampling_weight"] = adata_gt.obs_names.map(sampling_weights).values

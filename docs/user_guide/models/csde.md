@@ -21,6 +21,10 @@ The limitations of CSDE include:
 -   Requires a manually-validated ground-truth subset — this scviva-tools integration reads
     that subset (produced by upstream CSDE's annotation workflow) but does not generate it; see
     "What's not (yet) in scviva-tools" below.
+-   P values rely on a normal approximation. Genes detected in only a few validated cells of the
+    compared populations can give false discoveries, so remove them:
+    {meth}`~scviva.tl.CSDEAnalysis.from_spatialdata` keeps genes detected in at least 10 such
+    cells, and the base constructor leaves the filter to you and warns.
 -   Compares exactly two spatial populations of one cell type at a time (e.g. "inside tumour"
     vs. "outside tumour" macrophages).
 
@@ -43,8 +47,9 @@ Upstream CSDE runs as three sequential steps. **Only step 3 is implemented in sc
    importance-samples a small subset of cells (e.g. 600) and renders a per-cell image panel
    (fluorescence crop + transcript dots + top-gene bar chart) for manual review.
 2. **Manual validation** (upstream `scripts/annotate.py`, a Streamlit UI, not in scviva-tools) —
-   a human annotator marks each exported cell as correctly or incorrectly
-   segmented/labeled, producing `annotations.json`.
+   a human annotator accepts each exported cell, corrects its cell type, or rejects it because
+   of its segmentation, producing `annotations.json`. A cell corrected into the cell type of
+   interest joins the compared population of its region; a rejected cell is in neither.
 3. **Differential expression** (`scviva.tools.csde.tl.run_csde` /
    {class}`~scviva.tl.CSDEAnalysis`, **implemented in scviva-tools, ported from JAX to
    PyTorch**) — fits a per-class-intercept Poisson or negative-binomial model via
@@ -54,7 +59,10 @@ Upstream CSDE runs as three sequential steps. **Only step 3 is implemented in sc
 
 {meth}`~scviva.tl.CSDEAnalysis.from_spatialdata` reads a SpatialData object's `"table"`
 AnnData together with an upstream annotation directory (`config.json`, `metadata.csv`,
-`annotations.json`) to build the two population's inputs directly. `CSDEAnalysis`'s base
+`annotations.json`) to build the two population's inputs directly. The cell type of interest is
+usually oversampled for validation; the inverse of the stored `sampling_weight` undoes this. With
+the base constructor, pass these inverse weights as `importance_weights`, and do not include the
+validated cells in `adata_pred`. `CSDEAnalysis`'s base
 constructor only needs plain `AnnData` objects and column names, so it also composes directly
 with any other scviva-tools model's output written into `.obs`/`.layers` — e.g. a scANVI
 `cell_type` prediction, a scVIVA niche assignment used as the spatial-group split, or a

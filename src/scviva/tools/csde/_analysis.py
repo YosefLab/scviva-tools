@@ -27,18 +27,18 @@ class CSDEAnalysis:
         adata_pred,
         adata_gt,
         pred_cell_pop_key: str = "prediction",
+        gt_cell_pop_key: str = "annotation",
         cell_pop_a=0,
         cell_pop_b=1,
-        gt_key: str = "is_correct",
         layer_name: str | None = None,
         importance_weights: np.ndarray | None = None,
     ):
         self.adata_pred = adata_pred
         self.adata_gt = adata_gt
         self.pred_cell_pop_key = pred_cell_pop_key
+        self.gt_cell_pop_key = gt_cell_pop_key
         self.cell_pop_a = cell_pop_a
         self.cell_pop_b = cell_pop_b
-        self.gt_key = gt_key
         self.layer_name = layer_name
         self.importance_weights = importance_weights
         self._model = None
@@ -71,29 +71,30 @@ class CSDEAnalysis:
             n_cells_expressed_threshold=n_cells_expressed_threshold,
         )
         adata_gt, adata_other = inputs["adata_gt"], inputs["adata_other"]
-        importance_weights = adata_gt.obs["sampling_weight"].to_numpy()
+        # Cells of interest are oversampled for annotation; the inverse weights undo this.
+        importance_weights = 1.0 / adata_gt.obs["sampling_weight"].to_numpy()
         return cls(
             adata_pred=adata_other,
             adata_gt=adata_gt,
             pred_cell_pop_key="prediction",
+            gt_cell_pop_key="annotation",
             cell_pop_a=0,
             cell_pop_b=1,
-            gt_key="is_correct",
             layer_name=layer,
             importance_weights=importance_weights,
         )
 
     def fit(
-        self, noise_model: str = "poisson", optimizer: str = "gd", **model_kwargs
+        self, noise_model: str = "poisson", optimizer: str = "lbfgs", **model_kwargs
     ) -> CSDEAnalysis:
-        """Fit the PPI model. `noise_model`: `"poisson"`/`"nb"`. `optimizer`: `"gd"`/`"lbfgs"`."""
+        """Fit the PPI model. `noise_model`: `"poisson"`/`"nb"`. `optimizer`: `"lbfgs"`/`"gd"`."""
         self._model = _build_and_fit(
             self.adata_pred,
             self.adata_gt,
             self.pred_cell_pop_key,
+            self.gt_cell_pop_key,
             self.cell_pop_a,
             self.cell_pop_b,
-            self.gt_key,
             layer_name=self.layer_name,
             importance_weights=self.importance_weights,
             noise_model=noise_model,
