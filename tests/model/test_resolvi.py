@@ -375,3 +375,14 @@ def test_resolvi_unsupported_gene_likelihood_raises(gene_likelihood):
     ResolVI.setup_anndata(adata)
     with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
         ResolVI(adata, gene_likelihood=gene_likelihood)
+
+
+def test_resolvi_panel_below_50_genes():
+    """The default background prior is finite for small panels (it averaged over zero genes)."""
+    adata = synthetic_iid(n_genes=30)
+    adata.obsm["X_spatial"] = np.random.default_rng(0).random((adata.n_obs, 2))
+    ResolVI.setup_anndata(adata)
+    model = ResolVI(adata)
+    assert np.isfinite(model.compute_dataset_dependent_priors()["background_ratio"])
+    model.train(max_epochs=1)
+    assert np.isfinite(model.get_latent_representation()).all()
