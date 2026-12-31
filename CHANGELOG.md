@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length scales of the original code, its test for segmentation artifacts, and the plots
   `scviva.pl.amici.plot_sender_genes` and `plot_length_scales`. AMICI is patent pending, see its
   user guide.
+- **VISION per cell type, from DestVI.** `scviva.tools.vision.setup_adata_from_destvi` builds
+  one observation per (spot, cell type) above a proportion threshold, with the cell type's
+  decoded expression (`layers["scale"]`), the spot counts attributed to it (`layers["attributed"]`
+  and posterior draws), its latent (`obsm["gamma"]`) and the spot's proportions, all at the
+  posterior mean of the spot latent. `scviva.tools.vision.compute_signatures_per_group` tests
+  signature autocorrelation within each group (e.g. a spatial graph among the spots that contain
+  a cell type), within each sample (`sample_key`), with a composition control
+  (`regress_out_obsm_key`: covariates such as the other cell types' proportions regressed out of
+  every signature score, real and random background alike), a leakage check against covariates
+  and numeric `obsm` columns (e.g. the latent axes); `summarize_layers` summarises the results
+  over posterior draws. `compute_signature_scores` gains `covariates` for the same adjustment.
+  New tutorial: `Visium_colon_DestVI_VISION` (Visium mouse colon, with leakage controls,
+  replication between sections and posterior draws).
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
@@ -88,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **resolVI on panels of fewer than 50 genes:** `train()` failed with an invalid `Gamma` rate
+  (`nan`), because the default background prior averaged over `n_genes // 50 = 0` genes. It now uses
+  at least one gene. Priors of larger panels are unchanged.
 - `gene_likelihood` is now checked. {class}`~scviva.model.SCVIVA` failed in `train()` with an
   `UnboundLocalError` for `"negative_binomial"`, {class}`~scviva.model.ResolVI` silently trained
   a negative binomial for any value other than `"poisson"` (including `"zinb"`), and
