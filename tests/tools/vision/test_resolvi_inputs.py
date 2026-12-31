@@ -113,6 +113,15 @@ def test_setup_adata_from_resolvi(resolvi, vdata):
     )
 
 
+def test_resolvi_to_vision(resolvi, vdata):
+    adata, model = resolvi
+    for kwargs in ({}, {"adata": adata}):
+        out = model.to_vision(n_samples=N_DRAWS, **kwargs)
+        assert out.uns["vision_resolvi"] == vdata.uns["vision_resolvi"]
+        for layer in ("raw", "corrected", "corrected_draw_0"):
+            np.testing.assert_array_equal(_dense(out.layers[layer]), _dense(vdata.layers[layer]))
+
+
 def test_setup_adata_from_resolvi_genes(resolvi):
     adata, model = resolvi
     genes = list(adata.var_names[[7, 3]])
