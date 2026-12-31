@@ -29,6 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over posterior draws. `compute_signature_scores` gains `covariates` for the same adjustment.
   New tutorial: `Visium_colon_DestVI_VISION` (Visium mouse colon, with leakage controls,
   replication between sections and posterior draws).
+- **VISION on ResolVI-corrected counts.** `scviva.model.ResolVI.sample_corrected_counts` samples the
+  share of each cell's observed counts that ResolVI attributes to the cell itself (spillover from
+  neighbouring cells and background removed; expected counts or posterior draws).
+  `scviva.tools.vision.setup_adata_from_resolvi` builds an AnnData for VISION with the observed
+  (`raw`) and corrected (`corrected`, `corrected_draw_<d>`) counts, normalized per cell. In a
+  benchmark with simulated spillover on MERFISH colon, testing signature autocorrelation within cell
+  types on the raw counts called neighbouring cell types' markers; the corrected counts removed most
+  of these calls. The VISION user guide gains a section on inputs from DestVI, ResolVI and gimVI
+  (use measured panel genes, not gimVI-imputed ones).
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
@@ -55,11 +64,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   posterior draws in `layers["posterior_draw_<d>"]`. `scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`
   tests every draw with the same permutations and combines them with Rubin's rules (or as an
   exact permutation test of the draw-averaged score).
+- `scviva.tools.harreman.tools.compute_cell_communication_posterior`: the cell type-agnostic
+  counterpart of `compute_ct_cell_communication_posterior`. It tests every posterior draw with
+  the same permutations and combines each permutation side (Rubin's rules, or an exact
+  permutation test of the draw-averaged score) before keeping the larger p-value. To support it,
+  `compute_cell_communication(store_permutations=True)` keeps the permutation scores of the
+  non-parametric test in `uns["ccc_results"]["np"][level]["perm_cs_a"/"perm_cs_b"]`.
 - `compute_knn_graph(intra_spot_edges=...)` (deconvolved data): leave out the edges between the
   observations of the same spot.
+- `DestVI.to_vision`, `DestVI.to_harreman` and `ResolVI.to_vision` build the AnnData for VISION or
+  Harreman from a trained model. They call `setup_adata_from_destvi`,
+  `setup_deconv_adata_from_destvi` and `setup_adata_from_resolvi`.
 
 ### Changed
 
+- `HarremanAnalysis(adata, model=resolvi_model)`: `compute_cell_communication` reads the counts
+  (`layer_key`, `adata.X` by default), like every other step, instead of the resolVI denoised
+  layer. The layer is still attached as `adata.layers["harreman_denoised"]`, and passing it as
+  `layer_key_np_test` now warns. On MERFISH colon data with simulated segmentation errors and
+  background, the observed counts recovered the communication of the uncorrupted cells best in
+  every setting tested (unsupervised and semi-supervised resolVI, radius and 10-nearest-neighbour
+  graphs, with and without cell types); the denoised layer called about three times as many false
+  gene pairs between cell types. Results with a resolVI model change; the parametric test can be
+  used again.
+- resolVI, scVIVA and `compute_neighbors` find spatial neighbors with one function,
+  {func}`scviva.utils.spatial_knn` (exact, within samples, scikit-learn or cuML). The neighbors of
+  resolVI and scVIVA are unchanged, except for scVIVA cells that share their coordinates with
+  another cell (see Fixed).
+- `compute_neighbors` is a class method, to be called before `setup_anndata`, and gains
+  `sample_key`. The default backend is `"sklearn"`; `backend="squidpy"` and `coord_type` are
+  deprecated, and `adata.obsp["spatial_neighbors_*"]` is no longer written.
+- `squidpy` moved from the `spatial` extra to `tutorials`: only the Tangram tutorial uses it.
 - {meth}`scviva.model.DestVI.from_rna_model` accepts spatial data with a subset of the genes of
   the reference `CondSCVI` model, in any order (0.1.9 raised a `ValueError`). Genes are matched
   by name and the softmax of the reference decoder is restricted to the genes of the spatial
@@ -98,9 +133,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI and the Read the Docs build install `torch<2.16` (`.github/constraints-ci.txt`, through
   `UV_CONSTRAINT`/`PIP_CONSTRAINT`), so they test a torch that pyro supports. The package itself
   does not pin torch. To be dropped, with the shim below, once a pyro release supports torch 2.16.
+- GIMVI and DIAGVI share one implementation of saving and loading,
+  {class}`scviva.model.base.MultiAnnDataMixin`. Models saved before still load. `DIAGVI.save` now
+  accepts keyword arguments for {meth}`anndata.AnnData.write`, e.g. `compression="gzip"`.
 
 ### Fixed
 
+- `compute_neighbors` stored plain distances where resolVI expects squared ones, linked cells of
+  different slides, filled up missing neighbors with cell 0, and wrote arrays that scVIVA does not
+  read. `ResolVI.setup_anndata` now keeps the neighbors from `ResolVI.compute_neighbors` unless
+  `prepare_data_kwargs` is passed.
+- scVIVA: a cell that shares its coordinates with another cell could be its own neighbor.
+  `SCVIVA.preprocessing_anndata` now also works without `sample_key`, its default.
+- {meth}`~scviva.model.base.SpatialBaseModel.from_spatialdata` always failed with `region`, because
+  it registered one copy of the region and built the model from another. `setup_spatialdata` now
+  returns the AnnData it registered (with `region`, a copy that was not accessible before), and
+  `from_spatialdata` gains `setup_kwargs` for the arguments of `setup_anndata`.
+- `DIAGVI.load` warns if the genes of the data differ from those the model was trained on. It
+  compared the names of the data with themselves, so the warning was never raised.
+- **resolVI with fewer than 6 spatial neighbors** failed when the model was created. The default
+  distance prior now uses the farthest neighbor in that case; it is unchanged for 6 or more.
 - **resolVI on panels of fewer than 50 genes:** `train()` failed with an invalid `Gamma` rate
   (`nan`), because the default background prior averaged over `n_genes // 50 = 0` genes. It now uses
   at least one gene. Priors of larger panels are unchanged.
@@ -145,6 +197,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permutation null, computed from the within-type moments; the null means are stored in
   `ct_ccc_results["p"][level]["EG"]`. Scores and the non-parametric test are unchanged.
   Recompute parametric cell-type-aware results.
+- `DIAGVI.save(save_anndata=False)` no longer writes the training data into `model.pt`. Files
+  saved by earlier versions contain it; load and save them again before sharing them.
+- `get_proportions_df(adata)` and `plot_cell_type_map(adata)` of DestVI and Stereoscope ignored
+  `adata` and used the proportions of the training spots for any data. They now raise a
+  `ValueError` if the `obs_names` differ from those of the training spots.
 
 ## [0.1.9] - 2026-12-08
 

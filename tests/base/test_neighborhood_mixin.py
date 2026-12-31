@@ -2,51 +2,42 @@
 import numpy as np
 import pytest
 from anndata import AnnData
-from scvi.model.base import UnsupervisedTrainingMixin
 
-from scviva.model.base._neighborhood_mixin import SpatialNeighborhoodMixin
-from scviva.model.base._spatial_base import SpatialBaseModel
+from scviva.model.base import SpatialNeighborhoodMixin
+from scviva.utils import spatial_knn
 
 
-def _make_coords_adata(n=100, n_genes=20):
-    adata = AnnData(X=np.abs(np.random.rand(n, n_genes)))
-    adata.layers["counts"] = np.abs(np.random.poisson(3, size=(n, n_genes)))
-    adata.obsm["spatial"] = np.random.rand(n, 2)
+@pytest.fixture
+def adata():
+    rng = np.random.default_rng(0)
+    adata = AnnData(rng.random((100, 5)))
+    adata.obsm["spatial"] = rng.random((100, 2))
+    adata.obs["slide"] = np.tile(["a", "b"], 50)
     return adata
 
 
-def test_compute_neighbors_squidpy_adds_obsm():
-    pytest.importorskip("squidpy")
-    adata = _make_coords_adata()
+@pytest.mark.parametrize("sample_key", [None, "slide"])
+@pytest.mark.parametrize("squared", [False, True])
+def test_compute_neighbors_uses_declared_format(adata, sample_key, squared):
+    class _Model(SpatialNeighborhoodMixin):
+        _neighbor_keys = ("idx", "dist")
+        _squared_neighbor_distances = squared
 
-    class _M(SpatialNeighborhoodMixin, SpatialBaseModel, UnsupervisedTrainingMixin):
-        def train(self, *args, **kwargs):
-            pass
+    _Model.compute_neighbors(adata, n_neighs=4, sample_key=sample_key)
+    samples = None if sample_key is None else adata.obs[sample_key]
+    idx, dist = spatial_knn(adata.obsm["spatial"], 4, samples, squared=squared)
+    np.testing.assert_array_equal(adata.obsm["idx"], idx)
+    np.testing.assert_array_equal(adata.obsm["dist"], dist)
 
-        @classmethod
-        def setup_anndata(cls, adata, **kwargs):
-            from scvi.data import AnnDataManager
-            from scvi.data.fields import LayerField
 
-            mgr = AnnDataManager(fields=[LayerField("X", "counts", is_count_data=True)])
-            mgr.register_fields(adata)
-            cls.register_manager(mgr)
-
-    _M.setup_anndata(adata)
-    model = _M(adata)
-    model.compute_neighbors(adata, coord_type="generic", n_neighs=6, backend="squidpy")
-    assert "index_neighbor" in adata.obsm
-    assert "distance_neighbor" in adata.obsm
+def test_compute_neighbors_deprecated_arguments(adata):
+    with pytest.warns(FutureWarning, match="squidpy"):
+        SpatialNeighborhoodMixin.compute_neighbors(adata, backend="squidpy")
     assert adata.obsm["index_neighbor"].shape == (100, 6)
-    # Guard against silent all-zero failure (wrong squidpy obsp key suffix)
-    assert adata.obsm["index_neighbor"].sum() > 0, (
-        "index_neighbor is all zeros — squidpy obsp key suffix may have changed. "
-        "Check sq.gr.spatial_neighbors key_added convention for installed squidpy version."
-    )
+    with pytest.warns(FutureWarning, match="coord_type"):
+        SpatialNeighborhoodMixin.compute_neighbors(adata, coord_type="generic")
 
 
-def test_compute_neighbors_invalid_backend():
-    adata = _make_coords_adata()
-    mixin = SpatialNeighborhoodMixin()
+def test_compute_neighbors_invalid_backend(adata):
     with pytest.raises(ValueError, match="backend"):
-        mixin.compute_neighbors(adata, backend="unknown")
+        SpatialNeighborhoodMixin.compute_neighbors(adata, backend="unknown")

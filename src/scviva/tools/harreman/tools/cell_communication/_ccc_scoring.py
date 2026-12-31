@@ -264,6 +264,7 @@ def compute_cell_communication(
     device: torch.device | str = "auto",
     verbose: bool | None = False,
     umi_counts_obs_key: str | None = None,
+    store_permutations: bool = False,
 ) -> None:
     """Compute spatially informed cell-type-agnostic CCC scores.
 
@@ -320,6 +321,12 @@ def compute_cell_communication(
         The key is stored in ``uns`` and also used by :func:`compute_interacting_cell_scores`.
         A warning is emitted when it is used with the RESOLVI denoised layer, whose per-cell
         fractions do not match raw totals.
+    store_permutations : bool, optional (default: False)
+        Keep the score of every permutation of the non-parametric test, in
+        ``uns["ccc_results"]["np"][level]["perm_cs_a"]`` and ``["perm_cs_b"]`` (shape
+        ``(n_tests, M)``; ``a`` permutes the second gene of each pair, ``b`` the first). Used to
+        combine posterior draws
+        (:func:`~scviva.tools.harreman.tools.compute_cell_communication_posterior`).
 
     Returns
     -------
@@ -387,6 +394,7 @@ def compute_cell_communication(
         check_analytic_null,
         device,
         verbose,
+        store_permutations=store_permutations,
     )
 
     if verbose:
@@ -426,6 +434,7 @@ def run_cell_communication_analysis(
     check_analytic_null: bool | None,
     device: torch.device | str,
     verbose: bool | None,
+    store_permutations: bool = False,
 ) -> None:
     """Run the cell-type-agnostic CCC score and significance workflow."""
     # `obs_names` never differs between `adata` and `adata.raw`, and `Raw` has
@@ -589,7 +598,14 @@ def run_cell_communication_analysis(
             cs_m = compute_metabolite_cs(cs_gp, gene_pair_dict, interacting_cell_scores=False)
             adata.uns["ccc_results"]["np"]["m"]["cs"] = cs_m.detach().cpu().numpy()
 
-        # Only the exceedance counts are kept, not the per-permutation scores.
+        # Only the exceedance counts are kept, not the per-permutation scores (unless
+        # ``store_permutations``).
+        if store_permutations:
+            perm = {
+                (lvl, side): torch.zeros((n, M), dtype=stats_dtype(device), device=device)
+                for lvl, n in (("gp", cs_gp.shape[0]), ("m", cs_m.shape[0]))
+                for side in ("a", "b")
+            }
         x_gp_a = torch.zeros(cs_gp.shape, dtype=torch.long, device=device)
         x_gp_b = torch.zeros_like(x_gp_a)
         x_m_a = torch.zeros(cs_m.shape, dtype=torch.long, device=device)
@@ -623,6 +639,12 @@ def run_cell_communication_analysis(
             cs_b = (c1_perm_t * WX2t_obs).sum(0) + (c1_perm_t * WtX2t_obs).sum(0)
             cs_b[same_gene_mask] = cs_a[same_gene_mask]
             cs_m_b = compute_metabolite_cs(cs_b, gene_pair_dict, interacting_cell_scores=False)
+
+            if store_permutations:
+                perm["gp", "a"][:, i] = cs_a
+                perm["gp", "b"][:, i] = cs_b
+                perm["m", "a"][:, i] = cs_m_a
+                perm["m", "b"][:, i] = cs_m_b
 
             x_gp_a += cs_a > cs_gp
             x_gp_b += cs_b > cs_gp
@@ -658,6 +680,9 @@ def run_cell_communication_analysis(
         adata.uns["ccc_results"]["np"]["m"]["FDR"] = multipletests(
             pvals_m.cpu().numpy(), method="fdr_bh"
         )[1]
+        if store_permutations:
+            for (lvl, side), arr in perm.items():
+                adata.uns["ccc_results"]["np"][lvl][f"perm_cs_{side}"] = arr.cpu().numpy()
 
         if check_analytic_null:
             adata.uns["ccc_results"]["np"]["analytic_null"] = {

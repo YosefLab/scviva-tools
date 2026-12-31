@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import TYPE_CHECKING
 
-import anndata as ad
 import numpy as np
 import scipy.spatial
 import torch
 import torch.nn.functional as F
-from scvi.data._download import _download
 from scvi.utils import dependencies
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     import pandas as pd
     from anndata import AnnData
     from torch_geometric.data import Data
@@ -184,75 +179,6 @@ def _check_guidance_graph_consistency(graph: Data, adatas: dict[str, AnnData]):
 
     # If all checks pass
     logger.info("Guidance graph consistency checks passed.")
-
-
-def _load_saved_diagvi_files(
-    dir_path: str,
-    prefix: str | None = None,
-    map_location: Literal["cpu", "cuda"] | None = None,
-    backup_url: str | None = None,
-) -> tuple[dict, dict[str, np.ndarray], dict, dict[str, AnnData | None]]:
-    """Loads saved DiagVI model and AnnData files from a directory.
-
-    Parameters
-    ----------
-    dir_path
-        Directory path where the model and AnnData files are stored.
-    prefix
-        Optional prefix for the file names.
-    map_location
-        Device mapping for loading the model.
-    backup_url
-        Optional URL to download the model file if not found locally.
-
-    Returns
-    -------
-    A tuple containing:
-    - attr_dict: Dictionary of model attributes.
-    - var_names: Dictionary of variable names for each modality.
-    - model_state_dict: State dictionary of the model.
-    - adatas: Dictionary of AnnData objects for each modality.
-
-    Raises
-    ------
-    ValueError
-        If model file cannot be loaded.
-    """
-    file_name_prefix = prefix or ""
-
-    model_file_name = f"{file_name_prefix}model.pt"
-    model_path = os.path.join(dir_path, model_file_name)
-
-    try:
-        _download(backup_url, dir_path, model_file_name)
-        model = torch.load(model_path, map_location=map_location, weights_only=False)
-    except FileNotFoundError as exc:
-        raise ValueError(f"Failed to load model file at {model_path}. ") from exc
-
-    names = model["names"]
-
-    adatas = {}
-    var_names = {}
-    for name in names:
-        adata_path = os.path.join(dir_path, f"{file_name_prefix}adata_{name}.h5ad")
-        if os.path.exists(adata_path):
-            adatas[name] = ad.read_h5ad(adata_path)
-            var_names[name] = adatas[name].var_names
-        else:
-            adatas[name] = None
-            key = f"var_names_{name}"
-            if key in model:
-                var_names[name] = model[key]
-
-    model_state_dict = model["model_state_dict"]
-    attr_dict = model["attr_dict"]
-
-    return (
-        attr_dict,
-        var_names,
-        model_state_dict,
-        adatas,
-    )
 
 
 @dependencies("torch_geometric")

@@ -78,20 +78,20 @@ Please follow the respective installation instructions for
 scviva-tools is installed in its lightest form by default.
 It has optional dependencies which expand its capabilities:
 
-| Extra                      | Command                                     | Installs                                             |
-| -------------------------- | ------------------------------------------- | ---------------------------------------------------- |
-| Spatial backends           | `pip install "scviva-tools[spatial]"`       | squidpy, spatialdata, torch-geometric, geomloss, ... |
-| VISION                     | `pip install "scviva-tools[vision]"`        | biopython                                            |
-| Model hub                  | `pip install "scviva-tools[hub]"`           | huggingface-hub, boto3, dvc                          |
-| File sharing               | `pip install "scviva-tools[file-sharing]"`  | gdown, pooch, ...                                    |
-| CUDA                       | `pip install "scviva-tools[cuda]"`          | GPU support on Linux                                 |
-| Apple Silicon              | `pip install "scviva-tools[metal]"`         | MPS support on macOS                                 |
-| TPU                        | `pip install "scviva-tools[tpu]"`           | torch-xla                                            |
-| GPU acceleration           | `pip install "scviva-tools[rapids]"`        | cuML, cuPy, cuGraph, rapids-singlecell               |
-| GPU acceleration (CUDA 12) | `pip install "scviva-tools[rapids-cuda12]"` | RAPIDS built for CUDA 12                             |
-| GPU acceleration (CUDA 13) | `pip install "scviva-tools[rapids-cuda13]"` | RAPIDS built for CUDA 13                             |
-| Tutorials                  | `pip install "scviva-tools[tutorials]"`     | jupyter, matplotlib, seaborn, cell2location, ...     |
-| All                        | `pip install "scviva-tools[all]"`           | spatial, rapids and tutorials extras                 |
+| Extra                      | Command                                     | Installs                                         |
+| -------------------------- | ------------------------------------------- | ------------------------------------------------ |
+| Spatial backends           | `pip install "scviva-tools[spatial]"`       | spatialdata, torch-geometric, geomloss, ...      |
+| VISION                     | `pip install "scviva-tools[vision]"`        | biopython                                        |
+| Model hub                  | `pip install "scviva-tools[hub]"`           | huggingface-hub, boto3, dvc                      |
+| File sharing               | `pip install "scviva-tools[file-sharing]"`  | gdown, pooch, ...                                |
+| CUDA                       | `pip install "scviva-tools[cuda]"`          | GPU support on Linux                             |
+| Apple Silicon              | `pip install "scviva-tools[metal]"`         | MPS support on macOS                             |
+| TPU                        | `pip install "scviva-tools[tpu]"`           | torch-xla                                        |
+| GPU acceleration           | `pip install "scviva-tools[rapids]"`        | cuML, cuPy, cuGraph, rapids-singlecell           |
+| GPU acceleration (CUDA 12) | `pip install "scviva-tools[rapids-cuda12]"` | RAPIDS built for CUDA 12                         |
+| GPU acceleration (CUDA 13) | `pip install "scviva-tools[rapids-cuda13]"` | RAPIDS built for CUDA 13                         |
+| Tutorials                  | `pip install "scviva-tools[tutorials]"`     | jupyter, matplotlib, seaborn, cell2location, ... |
+| All                        | `pip install "scviva-tools[all]"`           | spatial, rapids and tutorials extras             |
 
 ### LLM annotation with LAMBDA
 
