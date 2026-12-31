@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over posterior draws. `compute_signature_scores` gains `covariates` for the same adjustment.
   New tutorial: `Visium_colon_DestVI_VISION` (Visium mouse colon, with leakage controls,
   replication between sections and posterior draws).
+- **VISION on ResolVI-corrected counts.** `scviva.model.ResolVI.sample_corrected_counts` samples the
+  share of each cell's observed counts that ResolVI attributes to the cell itself (spillover from
+  neighbouring cells and background removed; expected counts or posterior draws).
+  `scviva.tools.vision.setup_adata_from_resolvi` builds an AnnData for VISION with the observed
+  (`raw`) and corrected (`corrected`, `corrected_draw_<d>`) counts, normalized per cell. In a
+  benchmark with simulated spillover on MERFISH colon, testing signature autocorrelation within cell
+  types on the raw counts called neighbouring cell types' markers; the corrected counts removed most
+  of these calls. The VISION user guide gains a section on inputs from DestVI, ResolVI and gimVI
+  (use measured panel genes, not gimVI-imputed ones).
 - **scvi-hub for the spatial models: `scviva.hub`** (needs the `hub` extra; like `scvi.hub`, it is
   imported explicitly with `import scviva.hub`). scvi-tools 1.6 removed the spatial models, so
   {class}`scvi.hub.HubModel` can no longer load the hub repositories of these models, among them
