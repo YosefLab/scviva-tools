@@ -103,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **resolVI on panels of fewer than 50 genes:** `train()` failed with an invalid `Gamma` rate
+  (`nan`), because the default background prior averaged over `n_genes // 50 = 0` genes. It now uses
+  at least one gene. Priors of larger panels are unchanged.
 - `gene_likelihood` is now checked. {class}`~scviva.model.SCVIVA` failed in `train()` with an
   `UnboundLocalError` for `"negative_binomial"`, {class}`~scviva.model.ResolVI` silently trained
   a negative binomial for any value other than `"poisson"` (including `"zinb"`), and

@@ -1070,7 +1070,8 @@ class ResolVI(
         n_small_genes
             Number of lowest-total-count genes whose per-cell mean expression (relative to the
             cell's mean expression over all genes) is averaged to estimate the background ratio.
-            If ``None``, defaults to ``n_genes // 50``.
+            If ``None``, defaults to ``n_genes // 50``, and to one gene for panels of fewer than
+            50 genes.
 
         Returns
         -------
@@ -1078,7 +1079,7 @@ class ResolVI(
         ``"mean_log_counts"`` and ``"std_log_counts"``.
         """
         x = self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
-        n_small_genes = x.shape[1] // 50 if n_small_genes is None else int(n_small_genes)
+        n_small_genes = max(1, x.shape[1] // 50) if n_small_genes is None else int(n_small_genes)
         smallest_means = x[:, np.array(x.sum(0)).flatten().argsort()[:n_small_genes]].mean(
             1
         ) / np.array(x.mean(1))
