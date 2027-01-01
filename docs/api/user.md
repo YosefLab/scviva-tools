@@ -63,6 +63,7 @@ Import with `import scviva.hub`; needs the `hub` extra.
    :toctree: reference/
    :nosignatures:
 
+   tl.CSDEAnalysis
    tl.HarremanAnalysis
    tl.VisionAnalysis
 ```
