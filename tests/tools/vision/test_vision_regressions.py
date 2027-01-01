@@ -153,6 +153,7 @@ def test_harreman_analyze_vision_runs_full_signature_pipeline_without_de(monkeyp
         _signature_varm_key,
         sig_norm_method="znorm_columns",
         random_state=0,
+        device="auto",
     ):
         return pd.DataFrame(
             {"c_prime": [0.0, 0.0], "pvals": [1.0, 1.0], "fdr": [1.0, 1.0]},
@@ -378,6 +379,80 @@ def test_generate_permutations_null_matches_small_signature_clusters():
 
     for cluster in clusters:
         assert (random_clusters == cluster).any()
+
+
+def _signed_signatures(adata: AnnData, n_up_down: list[tuple[int, int]]) -> pd.DataFrame:
+    """One signature per (number of up genes, number of down genes)."""
+    sigs = np.zeros((adata.n_vars, len(n_up_down)))
+    for j, (up, down) in enumerate(n_up_down):
+        sigs[:up, j] = 1
+        sigs[up : up + down, j] = -1
+    names = [f"up{up}_down{down}" for up, down in n_up_down]
+    return pd.DataFrame(sigs, index=adata.var_names, columns=names)
+
+
+@pytest.mark.parametrize("random_state", range(3))
+def test_permutation_null_separates_two_sided_signatures(random_state):
+    """All-down signatures count as all-up ones, so they do not take up a k-means cluster."""
+    adata = _make_adata(n_vars=200)
+    one_sided = [(n, 0) for n in range(10, 170, 4)] + [(0, 36), (0, 82)]
+    adata.varm["signatures"] = _signed_signatures(adata, [*one_sided, (64, 36), (80, 82)])
+
+    random_sigs, clusters, random_clusters = vision_signature.generate_permutations_null(
+        adata, None, "signatures", random_state=random_state
+    )
+
+    clusters = np.asarray(clusters)
+    assert clusters[-1] == clusters[-2]
+    assert clusters[-1] not in clusters[:-2]
+    background = random_sigs.loc[:, (random_clusters == clusters[-1]).to_numpy()]
+    up_fraction = ((background > 0).sum() / (background != 0).sum()).mean()
+    assert up_fraction == pytest.approx((0.64 + 82 / 162) / 2, abs=0.01)
+
+
+def test_permutation_null_number_of_up_genes():
+    # 0.57 * 100 is 56.99999999999999 in floating point
+    adata = _make_adata(n_vars=200)
+    adata.varm["signatures"] = _signed_signatures(adata, [(57, 43)])
+
+    random_sigs, _, _ = vision_signature.generate_permutations_null(adata, None, "signatures")
+
+    assert ((random_sigs > 0).sum() == 57).all()
+    assert ((random_sigs < 0).sum() == 43).all()
+
+
+@pytest.mark.parametrize("use_raw", [False, True])
+def test_compute_signatures_scores_the_background_like_the_signatures(monkeypatch, use_raw):
+    """``device`` and ``sig_norm_method`` apply to the real and to the random signatures."""
+    adata = _make_adata(n_obs=30, n_vars=20)
+    adata.X = csr_matrix(adata.X)
+    if use_raw:
+        adata.raw = adata.copy()
+    calls = []
+    score, normalize = (
+        vision_signature._batch_sig_eval_norm,
+        vision_signature.get_normalized_copy_sparse,
+    )
+
+    def spy_score(norm_data, sig_matrix, device="auto", batch_size=1200):
+        calls.append(("device", device))
+        return score(norm_data, sig_matrix, device="cpu", batch_size=batch_size)
+
+    def spy_normalize(data, method="znorm_columns"):
+        calls.append(("method", method))
+        return normalize(data, method)
+
+    monkeypatch.setattr(vision_signature, "_batch_sig_eval_norm", spy_score)
+    monkeypatch.setattr(vision_signature, "get_normalized_copy_sparse", spy_normalize)
+
+    va = VisionAnalysis(adata, norm_data_key="use_raw" if use_raw else None)
+    signature = {"sig": dict.fromkeys(adata.var_names[:6], 1.0)}
+    va.load_signatures(dicts=[signature], use_raw=use_raw)
+    adata.obsp["weights"] = _row_normalized_complete_graph(adata.n_obs)
+    va._completed_steps.add(STEP_SETUP)
+    va.compute_signatures(device="mps", sig_norm_method="znorm_rows")
+
+    assert calls == [("method", "znorm_rows"), ("device", "mps")] * 2
 
 
 def test_compute_obs_df_scores_ignores_constant_numeric_column():
