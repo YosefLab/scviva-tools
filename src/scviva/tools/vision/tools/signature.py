@@ -542,6 +542,7 @@ def compute_signature_scores(
     sig_norm_method: str = "znorm_columns",
     random_state: int = 0,
     covariates: np.ndarray | None = None,
+    device: str = "auto",
 ) -> pd.DataFrame:
     """Compute Geary's C spatial/graph autocorrelation for all signatures.
 
@@ -584,6 +585,9 @@ def compute_signature_scores(
         explained by the covariates is more autocorrelated than the same part of
         random gene sets. ``adata.obsm["vision_signatures"]`` keeps the
         unadjusted scores.
+    device : str, optional
+        Compute device used to score the random background signatures, ``"auto"`` by
+        default. See :func:`compute_signatures_anndata`.
 
     Returns
     -------
@@ -621,7 +625,7 @@ def compute_signature_scores(
         raw_X = raw_X if issparse(raw_X) else csr_matrix(raw_X)
         norm_data = get_normalized_copy_sparse(raw_X, method=sig_norm_method)
         random_scores = _batch_sig_eval_norm(
-            norm_data, random_sig_df.to_numpy(), device="cpu", batch_size=1200
+            norm_data, random_sig_df.to_numpy(), device=device, batch_size=1200
         )
         random_df = pd.DataFrame(
             random_scores, columns=random_sig_df.columns, index=adata.obs_names
@@ -634,6 +638,7 @@ def compute_signature_scores(
             "random_signatures",
             None,
             sig_norm_method=sig_norm_method,
+            device=device,
         )
         del adata.varm["random_signatures"]
         adata.obsm["vision_signatures"] = df  # restore real scores overwritten by random run
@@ -1356,6 +1361,12 @@ def generate_permutations_null(
 
     sig_size = np.log10(sig_size)
     sig_balance = sig_matrix.apply(lambda x: (x > 0).sum() / (x != 0).sum(), axis=0)
+    # Flipping every sign of a signature flips its scores, which leaves Geary's C unchanged, so
+    # a balance b is equivalent to 1 - b (R VISION's generatePermutationNull does the same).
+    # Otherwise the signatures with only down genes (balance 0, e.g. the "_DOWN" halves) are
+    # far from the ones with only up genes and take up a k-means cluster, and signatures with
+    # both signs end up in a cluster of one-sided signatures, against the wrong background.
+    sig_balance = sig_balance.where(sig_balance >= 0.5, 1 - sig_balance)
 
     sig_size.name = "sig_size"
     sig_balance.name = "sig_balance"
@@ -1407,7 +1418,8 @@ def generate_permutations_null(
         for j in range(num):
             new_sig_genes = rng.sample(gene_list, int(min(size, n_genes)))
 
-            up_genes = round(balance * size)
+            # floor + Bernoulli(remainder): balance * size up genes on average
+            up_genes = int(balance * size)
             remainder = (balance * size) % 1
             if rng.random() < remainder:
                 up_genes = up_genes + 1

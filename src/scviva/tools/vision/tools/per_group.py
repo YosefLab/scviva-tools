@@ -275,6 +275,7 @@ def compute_signatures_per_group(
                 sig_norm_method=sig_norm_method,
                 random_state=random_state,
                 covariates=covariates,
+                device=device,
             )
             res = res.rename_axis("variable").reset_index()
             res.insert(0, "kind", _SIGNATURE_KIND)

@@ -607,6 +607,7 @@ class VisionAnalysis(AnalysisBase):
             self._norm_data_key,
             self._signature_varm_key,
             signature_names_uns_key,
+            sig_norm_method=sig_norm_method,
             device=device,
             batch_size=batch_size,
         )
@@ -616,6 +617,7 @@ class VisionAnalysis(AnalysisBase):
             self._signature_varm_key,
             sig_norm_method=sig_norm_method,
             random_state=random_state,
+            device=device,
         )
         self._completed_steps.add(STEP_SIGNATURES)
 

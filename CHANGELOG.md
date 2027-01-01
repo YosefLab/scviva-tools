@@ -132,6 +132,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **VISION p-values of signatures with both up and down genes.** The random background of the
+  signature autocorrelation test groups signatures by size and by balance of up and down genes, but
+  a signature with only down genes (such as the `_DOWN` halves that `load_signatures` adds) was
+  not treated as equivalent to one with only up genes, unlike in R VISION. Signatures with both
+  signs were then often tested against one-sided random signatures: on the Slide-seq data of the R
+  vignette, `HALLMARK_KRAS_SIGNALING` had p = 0.16 instead of 0.77. The number of up genes of the
+  random signatures was also up to one too high. P-values and FDRs change when signed signatures
+  are loaded, also in `compute_signatures_per_group`; scores and C' do not.
+- `VisionAnalysis.compute_signatures` ignored `sig_norm_method` for the signature scores (only the
+  random background used it) and `device` for the random background, as did
+  `compute_signatures_per_group` for `device`.
 - `compute_neighbors` stored plain distances where resolVI expects squared ones, linked cells of
   different slides, filled up missing neighbors with cell 0, and wrote arrays that scVIVA does not
   read. `ResolVI.setup_anndata` now keeps the neighbors from `ResolVI.compute_neighbors` unless
