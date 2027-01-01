@@ -177,6 +177,8 @@ object's AnnData.
    get_normalized_copy
    get_normalized_copy_sparse
    log2p1
+   setup_adata_from_destvi
+   setup_adata_from_resolvi
 
 .. rubric:: Latent space and projections
 
@@ -231,6 +233,8 @@ object's AnnData.
    compute_signature_scores
    compute_signatures_anndata
    compute_obs_df_scores
+   compute_signatures_per_group
+   summarize_layers
 
 .. rubric:: Phylogeny
 

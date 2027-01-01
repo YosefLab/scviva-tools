@@ -5,6 +5,7 @@ Conceptual guides explaining the statistical and algorithmic foundations of scvi
 ```{toctree}
 :maxdepth: 2
 
+ecosystem
 variational_inference
 differential_expression
 differential_abundance

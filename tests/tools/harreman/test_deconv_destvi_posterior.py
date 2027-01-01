@@ -52,6 +52,24 @@ def deconv(destvi):
     )
 
 
+def test_destvi_to_harreman(destvi, deconv):
+    st, model = destvi
+    settings = {
+        "cell_type_key": "ct",
+        "sample_key": "sample",
+        "n_samples": N_DRAWS,
+        "proportion_threshold": 0.2,
+        "spot_diameter": 55.0,
+    }
+    for kwargs in ({}, {"adata": st}):
+        out = model.to_harreman("spatial", **settings, **kwargs)
+        assert out.obs.equals(deconv.obs)
+        for layer in ("posterior_mean", "posterior_draw_0"):
+            np.testing.assert_array_equal(
+                out.layers[layer].toarray(), deconv.layers[layer].toarray()
+            )
+
+
 def test_deconv_adata_structure(destvi, deconv):
     st, model = destvi
     assert deconv.uns["deconv_data"]

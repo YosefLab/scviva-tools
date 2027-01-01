@@ -60,6 +60,16 @@ def test_get_neighbor_abundance_dataframe_labels(resolvi_model):
     assert list(df.columns) == expected
 
 
+def test_neighbor_abundance_is_implemented_by_the_models():
+    from scviva.model import SCVIVA
+    from scviva.model.base import SpatialPredictiveMixin
+
+    for model_cls in (ResolVI, SCVIVA):
+        assert "get_neighbor_abundance" in vars(model_cls)
+    with pytest.raises(NotImplementedError, match="get_neighbor_abundance"):
+        SpatialPredictiveMixin().get_neighbor_abundance()
+
+
 def test_importance_is_pyro_only_not_on_pytorch_models():
     """Importance expression is ResolVI-only; SCVIVA uses weights='importance' instead."""
     from scviva.model._scviva import SCVIVA

@@ -19,7 +19,7 @@ from scvi.train._config import merge_kwargs
 from scvi.utils import setup_anndata_dsp
 from scvi.utils._docstrings import devices_dsp
 
-from scviva.model.base import SpatialBaseModel, SpatialDeconvolutionMixin
+from scviva.model.base import SpatialBaseModel, SpatialDeconvolutionMixin, SpatialNicheMixin
 from scviva.module._mrdeconv import MRDeconv
 from scviva.utils._genes import match_reference_genes
 
@@ -55,6 +55,7 @@ def _multinomial_split(counts: torch.Tensor, probs: torch.Tensor) -> torch.Tenso
 
 class DestVI(
     SpatialDeconvolutionMixin,
+    SpatialNicheMixin,
     UnsupervisedTrainingMixin,
     SpatialBaseModel,
 ):
@@ -767,6 +768,64 @@ class DestVI(
         if return_proportions:
             return counts, torch.cat(prop_parts, dim=1).numpy()
         return counts
+
+    def to_vision(
+        self, compute_neighbors_on_key: str, adata: AnnData | None = None, **kwargs
+    ) -> AnnData:
+        """Build the AnnData to analyze the cell types of each spot with VISION.
+
+        Calls :func:`~scviva.tools.vision.setup_adata_from_destvi`. Test the signatures within
+        each cell type, with :func:`~scviva.tools.vision.compute_signatures_per_group`.
+
+        Parameters
+        ----------
+        compute_neighbors_on_key
+            Key in ``adata.obsm`` with the spot coordinates.
+        adata
+            AnnData with the spots of the model. If ``None``, uses the model's registered adata.
+        **kwargs
+            Further arguments of :func:`~scviva.tools.vision.setup_adata_from_destvi`, e.g.
+            ``cell_type_key``, ``sample_key`` or ``n_samples``.
+
+        Returns
+        -------
+        New AnnData with one observation per spot and cell type.
+        """
+        from scviva.tools.vision import setup_adata_from_destvi
+
+        self._check_if_trained()
+        adata = self.adata if adata is None else adata
+        return setup_adata_from_destvi(adata, self, compute_neighbors_on_key, **kwargs)
+
+    def to_harreman(
+        self, compute_neighbors_on_key: str, adata: AnnData | None = None, **kwargs
+    ) -> AnnData:
+        """Build the AnnData to test communication between the cell types of the spots.
+
+        Calls :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi`. Test
+        the result with
+        :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`.
+
+        Parameters
+        ----------
+        compute_neighbors_on_key
+            Key in ``adata.obsm`` with the spot coordinates.
+        adata
+            AnnData with the spots of the model. If ``None``, uses the model's registered adata.
+        **kwargs
+            Further arguments of
+            :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi`, e.g.
+            ``cell_type_key``, ``sample_key`` or ``n_samples``.
+
+        Returns
+        -------
+        New deconvolved AnnData with one observation per spot and cell type.
+        """
+        from scviva.tools.harreman.preprocessing import setup_deconv_adata_from_destvi
+
+        self._check_if_trained()
+        adata = self.adata if adata is None else adata
+        return setup_deconv_adata_from_destvi(adata, self, compute_neighbors_on_key, **kwargs)
 
     @devices_dsp.dedent
     def train(
