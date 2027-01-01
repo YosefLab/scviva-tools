@@ -437,6 +437,8 @@ def compute_gene_pairs(
                     cell_type_pairs = [pair for pair in cell_type_pairs if pair[0] == fix_ct]
             else:
                 cell_type_pairs = list(itertools.combinations_with_replacement(cell_type_list, 2))
+        else:
+            check_cell_type_pairs(cell_types, cell_type_pairs, cell_type_key, "compute_gene_pairs")
         cell_type_pairs_df = pd.Series(cell_type_pairs)
         valid_mask = cell_type_pairs_df.apply(
             get_interacting_cell_type_pairs, args=(weights, cell_types)
@@ -572,6 +574,24 @@ def compute_gene_pairs(
         print("Finished computing gene pairs in %.3f seconds" % (time.time() - start))
 
     return
+
+
+def check_cell_type_pairs(
+    cell_types: Any, cell_type_pairs: Any, cell_type_key: str, caller: str, hint: str = ""
+) -> None:
+    """Raise if ``cell_type_pairs`` names cell types absent from ``cell_types``.
+
+    Cell-type pairs whose types match no cell would otherwise be tested on no cells: every
+    score is 0 and the results are meaningless.
+    """
+    present = {str(ct) for ct in pd.unique(np.asarray(cell_types))}
+    missing = sorted({str(ct) for pair in cell_type_pairs for ct in pair} - present)
+    if missing:
+        shown = ", ".join(repr(ct) for ct in missing[:10]) + (" ..." if len(missing) > 10 else "")
+        raise ValueError(
+            f"{caller}: the cell-type pairs name {len(missing)} cell type(s) that are not in "
+            f"adata.obs[{cell_type_key!r}]: {shown}.{hint}"
+        )
 
 
 def get_interacting_cell_type_pairs(x: tuple, weights: Any, cell_types: np.ndarray) -> bool:

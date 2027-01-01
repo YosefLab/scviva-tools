@@ -132,6 +132,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Harreman: cell-type pairs that match no cell raise an error.** `compute_ct_cell_communication`
+  (and `compute_ct_cell_communication_posterior`, which calls it) tested the cell-type pairs of
+  `compute_gene_pairs` on the cells of `adata.obs[cell_type_key]` without checking that these
+  types exist there. With another `cell_type_key` than the one `compute_gene_pairs` used, no cell
+  was kept: every score and every permutation score was 0, and every test was called significant
+  (p = 1 / (M + 1)). It now raises a `ValueError` that names the missing cell types and the key
+  of `compute_gene_pairs`, and a `KeyError` when `cell_type_key` is not a column of `adata.obs`.
+  `compute_gene_pairs` rejects `cell_type_pairs` that name unknown cell types, which it used to
+  drop silently.
 - **VISION p-values of signatures with both up and down genes.** The random background of the
   signature autocorrelation test groups signatures by size and by balance of up and down genes, but
   a signature with only down genes (such as the `_DOWN` halves that `load_signatures` adds) was

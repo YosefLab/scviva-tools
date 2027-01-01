@@ -184,6 +184,23 @@ def test_custom_db_without_heterodimers_runs_compute_gene_pairs(monkeypatch, tmp
     _h5ad_round_trip(adata, tmp_path)
 
 
+def test_compute_gene_pairs_rejects_unknown_cell_types(monkeypatch):
+    _no_download(monkeypatch)
+    adata = _adata()
+    ha = HarremanAnalysis(adata)
+    ha.setup(
+        compute_neighbors_on_key="spatial",
+        species="mouse",
+        database="transporter",
+        n_neighbors=5,
+        cell_type_key="cell_type",
+        use_gpu=False,
+        transporter_db=CUSTOM_DB,
+    )
+    with pytest.raises(ValueError, match=r"compute_gene_pairs: .*'Q'"):
+        ha.compute_gene_pairs(cell_type_pairs=[("A", "B"), ("A", "Q")])
+
+
 @pytest.mark.parametrize("genes", [["A", "B"], "['A', 'B']", ("A", "B")])
 def test_custom_heterodimers_pair_as_a_complex(monkeypatch, tmp_path, genes):
     _no_download(monkeypatch)

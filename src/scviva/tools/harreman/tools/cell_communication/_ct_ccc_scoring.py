@@ -24,6 +24,7 @@ from ._ccc_scoring import (
     set_ccc_umi_counts_obs_key,
     warn_library_size,
 )
+from ._gene_filtering import check_cell_type_pairs
 from ._metabolite_scoring import compute_metabolite_cs_ct
 from ._stats import (
     FIX_GP_PARAMETRIC_MESSAGE,
@@ -180,6 +181,22 @@ def compute_ct_cell_communication(
         cell_type_key = adata.uns["cell_type_key"]
     elif "cell_type_key" not in adata.uns and cell_type_key is None:
         raise ValueError('Please provide the "cell_type_key" argument.')
+    if cell_type_key not in adata.obs:
+        raise KeyError(
+            f"compute_ct_cell_communication: {cell_type_key!r} is not a column of adata.obs."
+        )
+    pairs_key = adata.uns.get("cell_type_key")
+    check_cell_type_pairs(
+        adata.obs[cell_type_key],
+        adata.uns.get("cell_type_pairs") or [],
+        cell_type_key,
+        "compute_ct_cell_communication",
+        hint=(
+            f" compute_gene_pairs built them with cell_type_key={pairs_key!r}; use the same key."
+            if pairs_key is not None and pairs_key != cell_type_key
+            else " Run compute_gene_pairs again with this cell_type_key."
+        ),
+    )
 
     # Validates umi_counts_obs_key before anything is written to adata.uns.
     set_ccc_umi_counts_obs_key(
