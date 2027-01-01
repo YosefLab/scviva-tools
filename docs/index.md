@@ -1,6 +1,6 @@
 # scviva-tools
 
-**scviva-tools** is a consolidated spatial transcriptomics analysis toolkit built on top of [scvi-tools](https://scvi-tools.org), exposing ResolVI, DestVI, scVIVA, DiagVI, Harreman, gimVI, Stereoscope, and Tangram through a clean, unified API.
+**scviva-tools** is a consolidated spatial transcriptomics analysis toolkit built on top of [scvi-tools](https://scvi-tools.org), exposing ResolVI, DestVI, scVIVA, DiagVI, Harreman, gimVI, Stereoscope, Tangram, and AMICI through a clean, unified API.
 
 ```{toctree}
 :caption: Getting started
@@ -105,6 +105,13 @@ Two-stage deconvolution of cell type proportions in spatial transcriptomics spot
 :link-type: doc
 
 Mapping single-cell RNA-seq data onto spatial transcriptomics via optimal transport.
+:::
+
+:::{grid-item-card} AMICI
+:link: user_guide/models/amici
+:link-type: doc
+
+Cell-cell interactions, their length scales and target genes from cross-attention between neighbors.
 :::
 
 :::{grid-item-card} VISION

@@ -6,8 +6,9 @@ and mixins.
 
 from __future__ import annotations
 
+from scviva.external.amici import AMICI
 from scviva.external.diagvi import DIAGVI
 from scviva.external.stereoscope._model import RNAStereoscope, SpatialStereoscope
 from scviva.external.tangram import Tangram
 
-__all__ = ["RNAStereoscope", "SpatialStereoscope", "Tangram", "DIAGVI"]
+__all__ = ["AMICI", "RNAStereoscope", "SpatialStereoscope", "Tangram", "DIAGVI"]
