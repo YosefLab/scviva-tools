@@ -1,6 +1,6 @@
 # scviva-tools
 
-**scviva-tools** is a consolidated spatial transcriptomics analysis toolkit built on top of [scvi-tools](https://scvi-tools.org), exposing ResolVI, DestVI, scVIVA, DiagVI, Harreman, gimVI, Stereoscope, and Tangram through a clean, unified API.
+**scviva-tools** is a consolidated spatial transcriptomics analysis toolkit built on top of [scvi-tools](https://scvi-tools.org), exposing ResolVI, DestVI, scVIVA, DiagVI, Harreman, NOLAN, gimVI, Stereoscope, and Tangram through a clean, unified API.
 
 ```{toctree}
 :caption: Getting started
@@ -112,6 +112,13 @@ Mapping single-cell RNA-seq data onto spatial transcriptomics via optimal transp
 :link-type: doc
 
 Interpretation of single-cell similarity maps via annotated gene signature scoring.
+:::
+
+:::{grid-item-card} NOLAN
+:link: user_guide/models/nolan
+:link-type: doc
+
+Spatial niches shared across slides, from any cell embedding and the spatial coordinates.
 :::
 
 ::::

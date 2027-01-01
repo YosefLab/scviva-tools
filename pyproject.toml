@@ -41,6 +41,7 @@ dependencies = [
   "scvi-tools>=1.5",
   "sparse>=0.16",
   "statsmodels",
+  "threadpoolctl",
   "torch",
   "tqdm",
 ]

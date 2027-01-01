@@ -2,7 +2,7 @@
 
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
-Provides seven spatial transcriptomics models and tools as first-class citizens:
+Provides eight spatial transcriptomics models and tools as first-class citizens:
 
 - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
 - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
@@ -11,6 +11,7 @@ Provides seven spatial transcriptomics models and tools as first-class citizens:
 - **Stereoscope** — probabilistic cell-type deconvolution of spatial spots (Andersson et al., 2020)
 - **Tangram** — mapping scRNA-seq data onto spatial coordinates (Biancalani et al., 2021)
 - **Harreman** — metabolic exchange and cell-cell communication inference for spatial data (Etxezarreta-Arrastoa et al., 2025), integrating outputs from DestVI, ResolVI, and SCVIVA
+- **NOLAN** — spatial niches shared across slides, from any cell embedding (Bakulin, [NicheExplorer](https://github.com/artemy-bakulin/NicheExplorer))
 
 See [docs/user_guide/models](docs/user_guide/models) for a full description of each model, and
 [docs/tutorials](docs/tutorials) for worked examples of every model above.
@@ -68,6 +69,9 @@ e.g. `scviva.external.Tangram`.
 # integrating DestVI/ResolVI/SCVIVA outputs
 scviva.tl.harreman.hs.compute_local_autocorrelation(adata, use_metabolic_genes=True)
 scviva.pl.harreman.local_correlation_plot(adata)
+
+# NOLAN: spatial niches shared by all slides
+scviva.tl.nolan.find_niches(adata, n_components=10, use_rep="X_scVI", sample_key="slide")
 ```
 
 `scviva.tl.harreman` itself exposes a scanpy-style sub-API: `tl`/`hs`/`pp`/`ds`/`pl` for

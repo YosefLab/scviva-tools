@@ -65,6 +65,7 @@ Import with `import scviva.hub`; needs the `hub` extra.
 
    tl.HarremanAnalysis
    tl.VisionAnalysis
+   tl.Nolan
 ```
 
 ### Analysis accessors
@@ -144,6 +145,22 @@ object's AnnData.
 
    datasets.load_visium_mouse_colon_dataset
    datasets.load_slide_seq_human_lung_dataset
+```
+
+### NOLAN functions
+
+```{eval-rst}
+.. currentmodule:: scviva.tools.nolan
+
+.. autosummary::
+   :toctree: reference/
+   :nosignatures:
+
+   find_niches
+   predict_niches
+   median_spacing
+   RadialFeatures
+   TiedBlockMixture
 ```
 
 ### VISION functions
@@ -259,6 +276,8 @@ object's AnnData.
    :toctree: reference/
    :nosignatures:
 
+   pl.nolan.niche_composition
+   pl.nolan.niche_graph
    pl.harreman.local_correlation_plot
    pl.harreman.average_local_correlation_plot
    pl.harreman.module_score_correlation_plot

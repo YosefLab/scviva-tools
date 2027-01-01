@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **NOLAN: spatial niches shared across slides** (`scviva.tl.nolan`), ported from
+  [NicheExplorer](https://github.com/artemy-bakulin/NicheExplorer) 0.3.0 (default recipe).
+  {func}`scviva.tools.nolan.find_niches` describes every cell by the average of a shared
+  embedding (scVI, resolVI, scVIVA or DestVI proportions) over three nested disks and clusters
+  these descriptions jointly across slides with a Gaussian mixture; it writes the niches to
+  `adata.obs` and returns a {class}`scviva.tools.nolan.Nolan` model.
+  {func}`scviva.tools.nolan.predict_niches` labels new slides with a fitted model. The earlier
+  `recipe="retained"` of NicheExplorer is not included, and models saved with the `nolan`
+  package cannot be loaded. `threadpoolctl` (already required by scikit-learn) is now a direct
+  dependency. {func}`scviva.pl.nolan.niche_composition` and {func}`scviva.pl.nolan.niche_graph`
+  plot what the niches consist of, how abundant they are per slide, and which of them touch.
+- **NOLAN niches directly from a trained model.** resolVI, scVIVA, DestVI and Stereoscope gain
+  `find_niches`, `predict_niches` and `plot_niche_composition`
+  ({class}`scviva.model.base.SpatialNicheMixin`). resolVI and scVIVA use their latent space;
+  DestVI and Stereoscope use the cell type proportions, which are only available for the spots
+  they were trained on, so `predict_niches` does not support new data there.
 - **VISION per cell type, from DestVI.** `scviva.tools.vision.setup_adata_from_destvi` builds
   one observation per (spot, cell type) above a proportion threshold, with the cell type's
   decoded expression (`layers["scale"]`), the spot counts attributed to it (`layers["attributed"]`
