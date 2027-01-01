@@ -93,6 +93,19 @@ It has optional dependencies which expand its capabilities:
 | Tutorials                  | `pip install "scviva-tools[tutorials]"`     | jupyter, matplotlib, seaborn, cell2location, ... |
 | All                        | `pip install "scviva-tools[all]"`           | spatial, rapids and tutorials extras             |
 
+### LLM annotation with LAMBDA
+
+[LAMBDA](https://github.com/YosefLab/scLAMBDA) names clusters and spatial niches with an LLM. It is a
+separate package, installed from GitHub, and requires Python 3.12 or earlier:
+
+```bash
+uv tool install --python 3.12 "sclambda[anthropic,excel] @ git+https://github.com/YosefLab/scLAMBDA"
+```
+
+It is not an extra of scviva-tools. From a checkout of this repository, the `lambda` dependency group
+installs the version we test against: `pip install -e . --group lambda`. See
+{doc}`user_guide/use_cases/lambda_annotation` for the Claude Code plugin and the workflow.
+
 ## Google Colab
 
 Every tutorial can be run on [Google Colab](https://colab.research.google.com) using the

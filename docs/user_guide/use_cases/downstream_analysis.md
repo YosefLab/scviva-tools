@@ -26,6 +26,8 @@ sc.tl.leiden(adata)
 sc.pl.embedding(adata, basis="spatial", color="leiden")
 ```
 
+To name the clusters or niches with an LLM, see {doc}`lambda_annotation`.
+
 ## Deconvolution (DestVI)
 
 ```python

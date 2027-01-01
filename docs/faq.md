@@ -55,6 +55,12 @@ Tangram tutorial uses squidpy, which the `tutorials` extra installs.
 Yes. All models expose `setup_spatialdata()` and `from_spatialdata()` class methods that accept
 a `SpatialData` object and an optional `region` filter.
 
+### Can I get names for my clusters or niches automatically?
+
+Yes, with [LAMBDA](https://github.com/YosefLab/scLAMBDA), a separate package that names cell types and
+spatial niches with an LLM, from Claude Code or Python. See
+{doc}`user_guide/use_cases/lambda_annotation`.
+
 ## Saving and loading
 
 ### How do I save and reload a trained model?

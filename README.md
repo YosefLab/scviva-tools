@@ -2,6 +2,24 @@
 
 Consolidated spatial transcriptomics analysis toolkit based on [scvi-tools](https://scvi-tools.org).
 
+Models and tools by main use:
+
+- **Denoising and niche modeling**
+    - **ResolVI** — noise and bias correction for cellular-resolution ST (Ergen & Yosef, 2025)
+    - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
+- **Cell-type deconvolution and mapping**
+    - **DestVI** — multi-resolution cell-type deconvolution (Lopez et al., 2022)
+    - **Stereoscope** — probabilistic cell-type deconvolution of spatial spots (Andersson et al., 2020)
+    - **Tangram** — mapping scRNA-seq data onto spatial coordinates (Biancalani et al., 2021)
+- **Integration and imputation**
+    - **gimVI** — joint imputation of missing genes across paired scRNA-seq and spatial data (Lopez et al., 2019)
+    - **DiagVI** — diagonal integration of unpaired modalities, such as scRNA-seq with spatial transcriptomics or proteomics
+- **Communication and gene programs**
+    - **Harreman** — metabolic exchange and cell-cell communication inference for spatial data (Etxezarreta-Arrastoa et al., 2025), integrating outputs from DestVI, ResolVI, and SCVIVA
+    - **VISION** — gene signature scoring and interpretation of similarity maps (DeTomaso et al., 2019)
+- **Niche and cell-type annotation**
+    - **[LAMBDA](docs/user_guide/use_cases/lambda_annotation.md)** — naming of cell types and spatial niches with an LLM (Bakulin et al.; optional companion package)
+
 Provides seven spatial transcriptomics models and tools as first-class citizens:
 
 - **scVIVA** — niche-aware representation learning (Levy et al., 2025)
@@ -73,6 +91,13 @@ scviva.pl.harreman.local_correlation_plot(adata)
 `scviva.tl.harreman` itself exposes a scanpy-style sub-API: `tl`/`hs`/`pp`/`ds`/`pl` for
 tools/hotspot/preprocessing/datasets/plotting, plus a stateful `HarremanAnalysis` wrapper
 (`scviva.tools.harreman.HarremanAnalysis`) that can integrate DestVI/ResolVI/SCVIVA outputs.
+
+### LLM annotation of clusters and niches (LAMBDA)
+
+[LAMBDA](https://github.com/YosefLab/scLAMBDA) is a separate, optional package from the Yosef Lab that
+uses an LLM to name cell types and spatial niches, from Claude Code or Python. It works on the
+clusters and niches obtained with scviva-tools models; see the
+[guide](docs/user_guide/use_cases/lambda_annotation.md).
 
 ## Documentation
 

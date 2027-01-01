@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **LLM annotation of clusters and niches with [LAMBDA](https://github.com/YosefLab/scLAMBDA)**, a
+  separate, optional package that scviva-tools does not import. A new guide
+  ({doc}`user_guide/use_cases/lambda_annotation`) and optional sections in the scVIVA and resolVI
+  tutorials show how to name scVIVA and DestVI niches and resolVI cell types with it, from Claude Code
+  or Python. The `lambda` dependency group installs the tested version (`pip install -e . --group lambda`
+  from a checkout, Python 3.12 only), and integration tests cover the handoff in both directions
+  (`test_lambda.yaml`).
 - **VISION per cell type, from DestVI.** `scviva.tools.vision.setup_adata_from_destvi` builds
   one observation per (spot, cell type) above a proportion threshold, with the cell type's
   decoded expression (`layers["scale"]`), the spot counts attributed to it (`layers["attributed"]`

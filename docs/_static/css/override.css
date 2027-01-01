@@ -73,6 +73,52 @@
     transform: translateY(-2px); /* Add subtle lift effect */
 }
 
+/* Cards on the main page, colored by main use. The tints are translucent to suit both themes. */
+.usage-green {
+    --usage-rgb: 46, 160, 67;
+}
+
+.usage-red {
+    --usage-rgb: 229, 72, 77;
+}
+
+.usage-orange {
+    --usage-rgb: 245, 145, 30;
+}
+
+.usage-purple {
+    --usage-rgb: 142, 78, 198;
+}
+
+.usage-blue {
+    --usage-rgb: 30, 136, 229;
+}
+
+.sd-card[class*="usage-"] {
+    background-color: rgba(var(--usage-rgb), 0.16);
+    border-color: rgba(var(--usage-rgb), 0.45);
+}
+
+.sd-card[class*="usage-"]:hover {
+    background-color: rgba(var(--usage-rgb), 0.28);
+    border-color: rgb(var(--usage-rgb));
+}
+
+/* The theme gives the card body its own background, which would hide the tint. */
+.bd-content .sd-card[class*="usage-"] .sd-card-body {
+    background-color: transparent;
+}
+
+.usage-key {
+    display: inline-block;
+    width: 0.9em;
+    height: 0.9em;
+    border: 1px solid rgb(var(--usage-rgb));
+    border-radius: 0.2em;
+    background-color: rgba(var(--usage-rgb), 0.35);
+    vertical-align: -0.1em;
+}
+
 .card-title-container {
     color: var(--pst-color-text-base);
     font-weight: bold; /* Emphasize title */
