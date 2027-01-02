@@ -543,6 +543,34 @@ class GIMVI(MultiAnnDataMixin, SpatialBaseModel):
                 start += n
         return out
 
+    def to_harreman(self, adata: AnnData | None = None, **kwargs) -> AnnData:
+        """Build the AnnData to test communication with measured and gimVI-imputed genes.
+
+        Calls :func:`~scviva.tools.harreman.preprocessing.setup_adata_from_gimvi`. Test the
+        result on its posterior draws with
+        :func:`~scviva.tools.harreman.tools.compute_cell_communication_posterior` or
+        :func:`~scviva.tools.harreman.tools.compute_ct_cell_communication_posterior`.
+
+        Parameters
+        ----------
+        adata
+            Spatial AnnData with the cells of the model and their coordinates in ``obsm``. If
+            ``None``, uses the model's spatial adata.
+        **kwargs
+            Further arguments of
+            :func:`~scviva.tools.harreman.preprocessing.setup_adata_from_gimvi`, e.g. ``genes``,
+            ``species`` and ``database``, or ``n_samples``.
+
+        Returns
+        -------
+        New AnnData with the spatial cells, the measured genes' counts and the imputed genes.
+        """
+        from scviva.tools.harreman.preprocessing import setup_adata_from_gimvi
+
+        self._check_if_trained()
+        adata = self.adatas[1] if adata is None else adata
+        return setup_adata_from_gimvi(adata, self, **kwargs)
+
     # ------------------------------------------------------------------ #
     # Save / Load
     # ------------------------------------------------------------------ #

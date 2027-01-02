@@ -35,12 +35,13 @@ model.plot_cell_type_map(cell_type="Neuron")
 
 ## Signatures and cell communication (VISION, Harreman)
 
-DestVI and resolVI prepare their output for these tools. The methods return a new AnnData:
+DestVI, resolVI and gimVI prepare their output for these tools. The methods return a new AnnData:
 
 ```python
 vdata = resolvi_model.to_vision()               # counts corrected for spillover
 vdata = destvi_model.to_vision("spatial")       # one observation per spot and cell type
 hdata = destvi_model.to_harreman("spatial")     # deconvolved counts with posterior draws
+hdata = gimvi_model.to_harreman(species="mouse", database="both")  # imputed genes, posterior draws
 ```
 
 See {doc}`/user_guide/models/vision` and {doc}`/user_guide/models/harreman`. To use Harreman with

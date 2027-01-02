@@ -83,6 +83,17 @@ def imputed(gimvi):
     return harreman.pp.setup_adata_from_gimvi(st, model, genes=genes, n_samples=N_DRAWS, seed=0)
 
 
+def test_gimvi_to_harreman(gimvi, imputed):
+    seq, st, model = gimvi
+    genes = list(seq.var_names[[0, 1, 2, 3, 41, 42, 43, 44]])
+    for kwargs in ({}, {"adata": st}):
+        out = model.to_harreman(genes=genes, n_samples=N_DRAWS, seed=0, **kwargs)
+        assert out.obs_names.equals(imputed.obs_names)
+        assert out.var_names.equals(imputed.var_names)
+        for layer in ("posterior_mean", "posterior_draw_0"):
+            np.testing.assert_array_equal(_dense(out.layers[layer]), _dense(imputed.layers[layer]))
+
+
 def _dense(x):
     return x.toarray() if sp.issparse(x) else np.asarray(x)
 

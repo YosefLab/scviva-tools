@@ -152,9 +152,8 @@ reflect the cell-type composition of the neighbourhood.
 
 ```python
 # measured genes keep their counts; imputed genes: expected counts in X, draws in layers
-adata_imp = harreman.pp.setup_adata_from_gimvi(
-    adata_spatial, gimvi_model, species="mouse", database="both", n_samples=10
-)
+adata_imp = gimvi_model.to_harreman(species="mouse", database="both", n_samples=10)
+# same as harreman.pp.setup_adata_from_gimvi(adata_spatial, gimvi_model, ...)
 harreman.pp.extract_interaction_db(adata_imp, species="mouse", database="both")
 harreman.tl.compute_knn_graph(adata_imp, compute_neighbors_on_key="spatial", n_neighbors=10)
 harreman.tl.compute_gene_pairs(adata_imp, ct_specific=False)
