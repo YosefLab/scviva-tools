@@ -139,6 +139,27 @@ harreman.hs.compute_local_correlation(adata)
 harreman.hs.create_modules(adata)
 ```
 
+### Genes imputed by gimVI
+
+Database genes missing from a targeted spatial panel can be imputed from scRNA-seq with
+{class}`~scviva.model.GIMVI`. Test them on posterior draws, not on a single imputed value:
+imputed genes are smooth functions of the latent, so one value understates their uncertainty.
+On MERFISH colon data with database genes held out and imputed, the expected counts called
+many false gene pairs (cell type-aware: a false-positive rate of 0.17 among pairs that were
+null with the measured genes), while 10 count draws combined with Rubin's rules kept it at 0.03,
+with precision 0.73 instead of 0.44 and recall 0.40 instead of 0.76. Imputed genes mostly
+reflect the cell-type composition of the neighbourhood.
+
+```python
+# measured genes keep their counts; imputed genes: expected counts in X, draws in layers
+adata_imp = gimvi_model.to_harreman(species="mouse", database="both", n_samples=10)
+# same as harreman.pp.setup_adata_from_gimvi(adata_spatial, gimvi_model, ...)
+harreman.pp.extract_interaction_db(adata_imp, species="mouse", database="both")
+harreman.tl.compute_knn_graph(adata_imp, compute_neighbors_on_key="spatial", n_neighbors=10)
+harreman.tl.compute_gene_pairs(adata_imp, ct_specific=False)
+harreman.tl.compute_cell_communication_posterior(adata_imp, model="danb", test="both")
+```
+
 ## API
 
 Please see {mod}`scviva.tl.harreman` and {mod}`scviva.pl.harreman` for the full API reference.

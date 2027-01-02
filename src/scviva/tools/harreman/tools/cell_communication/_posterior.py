@@ -1,4 +1,4 @@
-"""Communication analyses over the posterior draws of DestVI deconvolution."""
+"""Communication analyses over posterior draws (DestVI deconvolution, gimVI imputation)."""
 
 from __future__ import annotations
 
@@ -20,12 +20,16 @@ if TYPE_CHECKING:
     from anndata import AnnData
 
 _RESERVED = {"layer_key_p_test", "layer_key_np_test"}
-# ``adata.uns`` key describing the posterior draws, written by ``setup_deconv_adata_from_destvi``.
-POSTERIOR_UNS_KEY = "deconv_posterior"
+# ``adata.uns`` keys describing the posterior draws, written by the setup functions
+# (``setup_deconv_adata_from_destvi``, ``setup_adata_from_gimvi``).
+POSTERIOR_UNS_KEYS = ("deconv_posterior", "gimvi_posterior")
 
 
 def _posterior_info(adata: AnnData) -> dict:
-    return adata.uns.get(POSTERIOR_UNS_KEY, {})
+    for key in POSTERIOR_UNS_KEYS:
+        if key in adata.uns:
+            return adata.uns[key]
+    return {}
 
 
 def _default_layers(adata: AnnData, layers: list[str] | None) -> list[str]:
@@ -34,7 +38,8 @@ def _default_layers(adata: AnnData, layers: list[str] | None) -> list[str]:
     if not layers:
         raise ValueError(
             "No posterior layers: pass `layers` or build adata with "
-            "setup_deconv_adata_from_destvi(n_samples > 0)."
+            "setup_deconv_adata_from_destvi(n_samples > 0) or "
+            "setup_adata_from_gimvi(n_samples > 0)."
         )
     return list(layers)
 
@@ -70,12 +75,14 @@ def compute_ct_cell_communication_posterior(
     sig_threshold: float = 0.05,
     **kwargs,
 ) -> None:
-    """Cell type-aware communication on every posterior draw of deconvolved data, combined.
+    """Cell type-aware communication on every posterior draw, combined.
+
+    For deconvolved data (DestVI) or imputed genes (gimVI).
 
     Runs :func:`compute_ct_cell_communication` on each layer in ``layers`` (default: the draws
-    stored by :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi`) with
-    the same arguments and seed, so every draw is tested against the same permutations, and
-    combines the draws.
+    stored by :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi` or
+    :func:`~scviva.tools.harreman.preprocessing.setup_adata_from_gimvi`) with the same arguments
+    and seed, so every draw is tested against the same permutations, and combines the draws.
 
     Non-parametric test, per (cell-type pair, gene pair or metabolite), with ``D`` draws of
     score ``C_d``, permutation null mean ``mu_d`` and variance ``s2_d``:
@@ -97,7 +104,8 @@ def compute_ct_cell_communication_posterior(
         Deconvolved AnnData with the gene pairs computed (``compute_gene_pairs``) and a
         neighbourhood graph.
     layers
-        Layers with the posterior draws. Default: ``adata.uns["deconv_posterior"]["layers"]``.
+        Layers with the posterior draws. Default: ``adata.uns["deconv_posterior"]["layers"]``
+        (or ``adata.uns["gimvi_posterior"]["layers"]``).
     combine
         Combination of the non-parametric test that goes into ``pval``/``FDR``.
     test
@@ -267,6 +275,7 @@ def compute_cell_communication_posterior(
 
     The cell type-agnostic counterpart of :func:`compute_ct_cell_communication_posterior`: runs
     :func:`compute_cell_communication` on each layer in ``layers`` (default: the draws stored by
+    :func:`~scviva.tools.harreman.preprocessing.setup_adata_from_gimvi` or
     :func:`~scviva.tools.harreman.preprocessing.setup_deconv_adata_from_destvi`, or any layers
     holding posterior draws of the same observations) with the same arguments and seed, so every
     draw is tested against the same permutations, and combines the draws.
@@ -290,7 +299,8 @@ def compute_cell_communication_posterior(
     adata
         AnnData with the gene pairs computed (``compute_gene_pairs``) and a neighbourhood graph.
     layers
-        Layers with the posterior draws. Default: ``adata.uns["deconv_posterior"]["layers"]``.
+        Layers with the posterior draws. Default: ``adata.uns["deconv_posterior"]["layers"]``
+        (or ``adata.uns["gimvi_posterior"]["layers"]``).
     combine
         Combination of the non-parametric test that goes into ``pval``/``FDR``.
     test
